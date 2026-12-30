@@ -13,7 +13,7 @@
 - 完整源码：React 19 + TypeScript + Vite 8 + Tailwind CSS 4，纯静态 SPA。
 - 15 个工具（整理 3、转换 6、增强 4、编辑 2，见下表）。
 - 可直接部署的静态产物 `dist/`（含 Service Worker 预缓存清单与严格 CSP）。
-- 自动化验证：**30 个单元测试**（Vitest）+ **25 个 Playwright E2E 测试**（真实浏览器、真实下载、离线与网络审计）+ **浏览器插件版端到端验证**（加载解压扩展并跑通 4 条工具管线），全部通过。
+- 自动化验证：**31 个单元测试**（Vitest）+ **25 个 Playwright E2E 测试**（真实浏览器、真实下载、离线与网络审计）+ **浏览器插件版端到端验证**（加载解压扩展并跑通 4 条工具管线），全部通过。
 - 浏览器插件版：`extension/` 薄壳 + `pnpm run build:extension`，产出 `extension/dist/` 与可上传商店的 zip（零权限、安装即离线）。
 - 文档与截图：`README.md`、`extension/README.md`、`docs/screenshots/`。
 - 许可：项目代码以 MIT 许可发布（`LICENSE`）；第三方组件许可见 `THIRD_PARTY_NOTICES.md` 与本文第 11 节。
@@ -43,7 +43,7 @@
 ![编辑文本工作室](docs/screenshots/edit-text.png)
 ![填写与签名工作室](docs/screenshots/fill-sign.png)
 ![整理页面工作室](docs/screenshots/organize.png)
-![实时网络面板](docs/screenshots/privacy-drawer.png)
+![本机处理面板](docs/screenshots/privacy-drawer.png)
 ![深色主题](docs/screenshots/home-dark.png)
 ![浏览器插件版](docs/screenshots/extension-home.png)
 
@@ -73,7 +73,7 @@ pnpm run preview          # 预览已构建的 dist/：http://localhost:6006
 # 或
 pnpm run dev              # 开发模式：http://localhost:5173
 pnpm run build            # 类型检查 + Vite 构建 + 生成离线 Service Worker
-pnpm run test             # Vitest 单元测试（30 个）
+pnpm run test             # Vitest 单元测试（31 个）
 pnpm run e2e              # Playwright E2E（25 个，自动启动 scripts/serve.mjs）
 pnpm run build:extension  # 构建浏览器插件版（extension/dist + 商店 zip）
 pnpm run test:extension   # 用 Chromium 加载扩展并验证 4 条真实管线
@@ -91,15 +91,14 @@ python3 scripts/subset-fonts.py # 重新生成 CJK 字体子集（需要 fonts-n
 
 这不是一句口号，而是三层可验证的约束：
 
-1. **实时网络监测（应用内）**：`src/lib/privacy.ts` 在启动最早阶段插桩 `fetch`、`XMLHttpRequest`、`WebSocket`、`sendBeacon`，并通过 `PerformanceObserver` 收集静态资源；每个 Worker 也通过 `BroadcastChannel` 上报自己的 `fetch`。点击顶栏 `0 B 上传` 可查看：
-   - 上传字节（请求体大小总和）
-   - 跨域请求数（生产构建下应恒为 0）
-   - 非 GET 请求数
-   - 本机资源请求明细（脚本、WASM、字体）
+1. **实时网络监测（应用内）**：`src/lib/privacy.ts` 在启动最早阶段插桩 `fetch`、`XMLHttpRequest`、`WebSocket`、`sendBeacon`，并通过 `PerformanceObserver` 收集静态资源；每个 Worker 也通过 `BroadcastChannel` 上报自己的 `fetch`。点击顶栏「本机处理」可查看：
+   - 上传字节与跨域请求数（生产构建下应恒为 0）
+   - 离线状态、本机资源加载数与写入请求数
+   - 可展开的网络记录明细（脚本、WASM、字体等静态资源）
 2. **浏览器级 CSP**：生产构建由 `vite.config.ts` 注入
    `default-src 'self'; connect-src 'self' blob: data:; worker-src 'self' blob:; script-src 'self' 'wasm-unsafe-eval'; object-src 'none' …`
    即使代码存在 bug 尝试向外部 POST，也会被浏览器直接拦截（E2E 中已实测）。
-3. **Service Worker 离线证明**：首次加载后 SW 会后台缓存 50 个静态资源（约 32.5 MB，含 PDFium WASM、PDF.js、Tesseract 内核与语言包、CJK 字体）。顶栏「本机处理」出现就绪指示（隐私面板显示「离线就绪」）后：
+3. **Service Worker 离线证明**：首次加载后 SW 会后台缓存 50 个静态资源（约 32.5 MB，含 PDFium WASM、PDF.js、Tesseract 内核与语言包、CJK 字体）。顶栏「本机处理」显示「离线可用」后：
    - 开发者工具 Network → Offline，刷新页面；
    - 仍可执行 OCR、PDF 转图片、PDF 转 Word 等全部功能并下载结果；
    - E2E 已覆盖：**断网刷新后完成本地 OCR**、**断网导出 PNG 与 DOCX**。
@@ -151,7 +150,7 @@ LumosPDF 依赖 PDFium 对象 API + HarfBuzz + 自研排版引擎；本项目在
 2. **取色**：用户点选某行后，从 2× 渲染位图中采样：环带像素的众数作为背景色，原行框内高对比度像素均值作为文字颜色。
 3. **对象级移除（优先）**：`src/engine/contentStream.ts` 自研内容流解析器，完整跟踪
    `q/Q`、`cm`、`BT/ET`、`Tf/Tm/Td/TD/T*/TL/Tz/Tc/Tw/Ts` 等状态，解析字体宽度（简单字体的 `/Widths`、标准 14 字体的 AFM、Type0 字体的 `/W` 与 `/DW`），计算每个 `Tj / TJ / ' / "` 绘制算子的用户空间包围盒；命中目标行则移除该算子（`'` / `"` 改写为 `T*` / `Tw+Tc+T*` 以保留换行状态）。重写后的内容流以 Flate 流写回页面。
-4. **原位重写**：`applyTextEdits` 以 `@pdf-lib/fontkit` 嵌入内置 CJK 字体子集（自动子集化），在处理旋转页的坐标映射后，沿原基线绘制新文字；支持字号覆盖、自动缩小适配原行宽、换行、左/中/右对齐与文字颜色。
+4. **原位重写**：`applyTextEdits` 以 `@pdf-lib/fontkit` 嵌入内置 CJK 字体子集（自动子集化），在处理旋转页的坐标映射后，沿原基线绘制新文字；支持字号覆盖、可选的字号压缩与自动换行、左/中/右对齐与文字颜色。默认保持原字号，替换文字变长时按原字号向右延伸，不再压小以塞进原行宽。
 5. **回退与报告**：页面含内联图片、Type3 字体、未知字符宽度或无法完整匹配时，回退为「采样背景色遮盖矩形 + 重写新文字」，并在任务报告中逐项标注「对象级重写 / 覆盖回退 / 失败」。单元格测试与 E2E 均验证了中英文对象级移除成功路径。
 
 > 字体与质感：导出前会先做一次只读的内容流分析，读取原字体的 BaseFont 与 Flags，自动匹配到内置的宋体 / 黑体 / 粗体；但内置字体仅为 Noto Sans/Serif SC 子集，若原稿使用楷体、仿宋或商业字体，字形仍会有差异。原稿是扫描件（隐藏 OCR 文字层）时会在编辑面板提示，新文字叠加在扫描图上可能与原稿质感不一致。
@@ -199,10 +198,10 @@ LumosPDF 依赖 PDFium 对象 API + HarfBuzz + 自研排版引擎；本项目在
 - **中文界面，不掺杂装饰性英文**：去掉 `LOCAL STUDIO`、`WORKBENCH`、`TOOLS`、`SEGMENT`、`FIELDS` 等辅助英文与巨大衬线标题；仅在 PDF/PNG/DOCX/OCR 等必要技术名词处保留英文。字体改用系统中文字体栈，不再加载展示型西文字体。
 - **入口即全部，一屏完成**：首页只保留三项：标题与一句说明、横向文件入口（拖入即给出下一步操作）、四组工具列表（整理 / 转换 / 增强 / 编辑）。15 个工具只在首页出现一次，全部在 1440×900 的一屏内可见，无需滚动；移除了首页的指标带、架构图、「为什么能不上传」长文与页脚。
 - **工作时不保留常驻侧栏**：工具页没有左侧功能栏，顶栏只保留「返回工作台 / 当前工具」与右侧图标；整套界面没有重复的功能入口。
-- **所有页面锁在一屏内**：桌面端（≥1024px）根容器固定为视口高度，页面本身不产生纵向滚动；编辑文本 / 填写签名 / 整理页面三个工作室固定高度，PDF 预览按可用宽高自动适配整页可见；参数面板、样式选项、修改列表、表单字段各自在内部区域滚动或折叠，首页与测试页在 1440×900 下 `scrollHeight === innerHeight`。
-- **编辑文本的字体与清晰度贴合**：加载文档时解析页面内容流中的原始字体字典（BaseFont、Flags、ItalicAngle），自动判断宋体 / 楷体 / 仿宋 / 黑体与粗细，不再仅依赖 PDF.js 的泛化字体族；预览使用与导出完全相同的内置字体（`@font-face`）并以 2× 像素密度渲染原页；对比度异常低时提示可能是扫描件隐藏文字层。
-- **精简工具页**：页头只留标题 + 一句说明；参数面板只保留核心选项，低频项统一收进「更多选项」，文本样式收进「字体样式与颜色」折叠区；重复的「本机处理/0 字节上传」说明、锁定提示与空结果说明全部删除；任务卡片去掉多余状态标签与重复下载按钮；工作室导出后自动打开结果抽屉。
-- **克制的标记**：顶栏只保留「本机处理」入口（含离线状态小圆点与 `data-offline-ready`）、搜索、任务、主题切换；完整网络数据在隐私面板内查看。
+- **所有页面锁在一屏内**：桌面端（≥1024px）根容器固定为视口高度，页面本身不产生纵向滚动；编辑文本 / 填写签名 / 整理页面三个工作室固定高度，PDF 预览按可用宽高自动适配整页可见。编辑文本与填写签名采用「左工具 / 中预览 / 右列表与签章」三栏布局，把宽屏左右留白用于常驻工具：1440×900 下左侧编辑工具（字体、字号、对齐、颜色与开关）和 7 个表单字段均无需滚动即可完整看到；其余面板仅在内容超出时内部滚动，首页与测试页在 1440×900 下 `scrollHeight === innerHeight`。
+- **编辑文本的字体与清晰度贴合**：加载文档时解析页面内容流中的原始字体字典（BaseFont、Flags、ItalicAngle），自动判断宋体 / 楷体 / 仿宋 / 黑体与粗细，不再仅依赖 PDF.js 的泛化字体族；预览使用与导出完全相同的内置字体（`@font-face`）并以 2× 像素密度渲染原页；替换文字默认不压缩字号，多出的字自然延伸；对比度异常低时提示可能是扫描件隐藏文字层。
+- **精简工具页**：页头只留标题 + 一句说明；参数面板只保留核心选项，低频项统一收进「更多选项」；工作室的文本样式、颜色与开关直接呈现，不再折叠隐藏；重复的「本机处理/0 字节上传」说明、页码处重复的文件摘要、锁定提示与空结果说明全部删除；任务卡片去掉多余状态标签与重复下载按钮；工作室导出后自动打开结果抽屉。
+- **克制的标记**：顶栏只保留「本机处理」入口（含离线状态小圆点与 `data-offline-ready`）、搜索、任务、主题切换；「本机处理」面板只保留上传字节、跨域请求、离线状态与默认收起的网络记录，删去大段说明与自证清单。
 - **可访问性与交互**：skip link、原生控件标签关联、对话框/抽屉语义与 Esc 关闭、键盘可操作命令面板与拖拽、`prefers-reduced-motion` 降级、响应式布局。
 
 ---
@@ -264,7 +263,7 @@ mofang-pdf/
 │  ├─ releases/               构建 zip（git 忽略）
 │  └─ dist/                   vite build --mode extension 产物（git 忽略）
 ├─ tests/
-│  ├─ unit/                   30 个 Vitest 用例（引擎纯逻辑）
+│  ├─ unit/                   31 个 Vitest 用例（引擎纯逻辑）
 │  ├─ e2e/                    25 个 Playwright 用例
 │  └─ fixtures/               生成的 PDF / 图片夹具
 ├─ docs/screenshots/          界面截图（含插件版）
@@ -276,7 +275,7 @@ mofang-pdf/
 ## 8. 测试与验证
 
 ```bash
-pnpm run test            # 30 passed
+pnpm run test            # 31 passed
 pnpm run e2e             # 25 passed（Chromium 161，生产构建 + CSP + Service Worker）
 pnpm run build:extension # extension/dist（56 文件 / 32.5 MB）+ 商店 zip（20.9 MB）
 pnpm run test:extension  # 扩展内 PDF→PNG / OCR / PDF→Word / 编辑文本 全部通过
@@ -285,7 +284,7 @@ pnpm run test:extension  # 扩展内 PDF→PNG / OCR / PDF→Word / 编辑文本
 **单元测试（Vitest）**
 - 页码范围解析、合并/拆分/重排/旋转与页数尺寸
 - 元数据读写与清除
-- 内容流文字移除：英文/中文对象级重写、长文本自动缩小、换行、遮盖回退；PDFium 二次提取验证
+- 内容流文字移除：英文/中文对象级重写、默认保持原字号、可选字号压缩、换行、遮盖回退；PDFium 二次提取验证
 - 水印（中英文平铺）、页码（中文格式/跳过首页/旋转页）
 - 表单检查、中文填写、压平、签名与文字盖印
 - 文本行聚类、分栏顺序、段落合并、表格提取、XLSX 包结构与 XML 内容
@@ -300,7 +299,7 @@ pnpm run test:extension  # 扩展内 PDF→PNG / OCR / PDF→Word / 编辑文本
 - 历史记录：刷新后从 IndexedDB 恢复并重新下载；删除任务后 Toast「撤销」恢复
 - 隐私/离线：首页与命令面板（含无结果回显与清除搜索）、网络面板；断言转换全程仅同源 GET；主动尝试跨域 POST 被 CSP 拦截并被监测面板记录；断网刷新后完成 OCR；断网导出 PNG 与 DOCX
 - 交互细节：编辑文本草稿态不产生空编辑、清空撤销、重置确认框；整理页面重置确认框
-- **浏览器插件验证**（`scripts/verify-extension.mjs`）：加载 `extension/dist`，断言 MV3 清单无权限、无网页版 `sw.js` 注册、`chrome-extension://` 页面显示「离线就绪 · 资源随扩展内置」；在扩展 CSP 下跑通 PDF→PNG、本地 OCR（Tesseract Worker + WASM + 语言包）、PDF→Word、编辑文本，且无 console / CSP 报错
+- **浏览器插件验证**（`scripts/verify-extension.mjs`）：加载 `extension/dist`，断言 MV3 清单无权限、无网页版 `sw.js` 注册、`chrome-extension://` 页面显示「离线可用 · 资源随扩展内置」；在扩展 CSP 下跑通 PDF→PNG、本地 OCR（Tesseract Worker + WASM + 语言包）、PDF→Word、编辑文本，且无 console / CSP 报错
 
 **构建产物参考**（以最终构建为准）
 - 首屏主包约 131 kB gzip，CSS 约 13 kB gzip；各工具按路由懒加载。

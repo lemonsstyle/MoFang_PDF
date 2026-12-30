@@ -34,11 +34,12 @@ test.describe("隐私、离线与产品壳", () => {
 
     // privacy drawer
     await page.getByRole("button", { name: "隐私与网络面板" }).click();
-    await expect(page.getByRole("heading", { name: "隐私与网络" })).toBeVisible();
-    await expect(page.getByText("记录应用发出的网络请求与静态资源加载")).toBeVisible();
+    await expect(page.getByRole("heading", { name: "本机处理" })).toBeVisible();
+    await expect(page.getByText("文件只在本机处理，不会上传。")).toBeVisible();
     await expect(page.getByTestId("uploaded-bytes")).toHaveText("0 B");
     await expect(page.getByTestId("external-requests")).toHaveText("0");
-    await expect(page.getByText("为什么可以放心")).toBeVisible();
+    await expect(page.getByText("网络记录").first()).toBeVisible();
+    await page.keyboard.press("Escape");
   });
 
   test("转换全程仅同源 GET；CSP 阻止跨域上传且被监测记录", async ({ page, context, baseURL }) => {
@@ -85,9 +86,10 @@ test.describe("隐私、离线与产品壳", () => {
     });
     expect(outcome).toBe("blocked");
     await page.getByRole("button", { name: "隐私与网络面板" }).click();
-    await expect(page.getByRole("heading", { name: "隐私与网络" })).toBeVisible();
-    await expect(page.getByText("跨域").first()).toBeVisible();
+    await expect(page.getByRole("heading", { name: "本机处理" })).toBeVisible();
+    await expect(page.getByText("/upload", { exact: true }).first()).toBeVisible();
     await expect(page.getByText(/请求体 \d+ B/).first()).toBeVisible();
+    await expect(page.getByText("跨域", { exact: true }).first()).toBeVisible();
     expect(errors.filter((e) => !e.includes("Content Security Policy") && !e.includes("Failed to fetch"))).toEqual([]);
   });
 

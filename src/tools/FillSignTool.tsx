@@ -22,7 +22,7 @@ import { Dropzone } from "../components/Dropzone";
 import { PageThumb, SessionPageImage, usePdfSession } from "../components/PdfPreview";
 import { SignatureModal, type SignatureAsset } from "../components/SignatureModal";
 import { ToolLayout } from "../components/ToolLayout";
-import { ColorField, NumberInput, Segmented, cn } from "../components/ui";
+import { ColorField, NumberInput, cn } from "../components/ui";
 import { convertCall } from "../lib/backends";
 import { rgbUnit } from "../lib/colorSample";
 import { isPdfFile } from "../lib/fileKinds";
@@ -127,7 +127,6 @@ function FillSignStudio({ tool }: { tool: ToolDef }) {
   const [currentPage, setCurrentPage] = useState(0);
   const [zoom, setZoom] = useState(1);
   const [viewerSize, setViewerSize] = useState({ width: 720, height: 520 });
-  const [activeTab, setActiveTab] = useState<"form" | "sign">("form");
   const [sigOpen, setSigOpen] = useState(false);
   const [placing, setPlacing] = useState<Placing | null>(null);
   const [textValue, setTextValue] = useState(() => new Date().toISOString().slice(0, 10));
@@ -210,7 +209,6 @@ function FillSignStudio({ tool }: { tool: ToolDef }) {
         initialValuesRef.current = initial;
         setInspection(info);
         setFieldValues(initial);
-        setActiveTab(info.fields.length > 0 ? "form" : "sign");
       } catch (err) {
         setError(err instanceof Error ? err.message : "无法解析表单字段");
       } finally {
@@ -478,15 +476,12 @@ function FillSignStudio({ tool }: { tool: ToolDef }) {
 
   return (
     <div className="flex min-h-0 flex-col gap-3 lg:h-full">
-      <div className="grid gap-4 lg:min-h-0 lg:flex-1 lg:grid-cols-[minmax(0,1fr)_336px]">
+      <div className="grid gap-4 lg:min-h-0 lg:flex-1 lg:grid-cols-[300px_minmax(0,1fr)_310px]">
         {/* Viewer */}
-        <div className="panel flex min-w-0 flex-col overflow-hidden">
+        <div className="panel order-1 flex min-w-0 flex-col overflow-hidden lg:order-2">
           <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-line px-3 py-2">
             <span className="max-w-[180px] truncate text-[0.8rem] font-semibold text-ink" title={originalFile.name}>
               {originalFile.name}
-            </span>
-            <span className="chip !h-5 !text-[0.62rem]">
-              {uniqueFields.length} 个字段 · {stamps.length} 项签章
             </span>
             <div className="ml-auto flex items-center gap-1">
               <button type="button" className="btn btn-icon btn-sm btn-ghost" onClick={() => goToPage(currentPage - 1)} disabled={!inspection || currentPage <= 0} aria-label="上一页">
@@ -693,7 +688,6 @@ function FillSignStudio({ tool }: { tool: ToolDef }) {
                     ) : null}
                   </div>
                 </div>
-                <div className="mt-2 text-center text-[0.68rem] text-faint">点击虚线框填写字段，签名与文字可拖动缩放</div>
               </div>
             )}
           </div>
@@ -726,26 +720,16 @@ function FillSignStudio({ tool }: { tool: ToolDef }) {
           ) : null}
         </div>
 
-        {/* Right panel */}
-        <div className="panel flex h-[420px] min-h-0 flex-col overflow-hidden lg:h-auto">
-          <div className="shrink-0 border-b border-line p-2.5">
-            <Segmented
-              block
-              ariaLabel="填写面板"
-              value={activeTab}
-              onChange={setActiveTab}
-              options={[
-                { value: "form", label: `表单 ${uniqueFields.length}` },
-                { value: "sign", label: `签章${stamps.length ? ` ${stamps.length}` : ""}` },
-              ]}
-            />
+        {/* Form fields */}
+        <div className="panel order-2 flex h-[360px] min-h-0 flex-col overflow-hidden lg:order-1 lg:h-full">
+          <div className="flex shrink-0 items-center justify-between border-b border-line px-3.5 py-2.5">
+            <h2 className="text-[0.8rem] font-semibold text-ink">表单字段</h2>
+            <span className="font-mono text-[0.64rem] text-muted">{uniqueFields.length} 个字段</span>
           </div>
-          {activeTab === "form" ? (
-            <div className="min-h-0 flex-1 space-y-3 overflow-y-auto p-3.5">
-              {uniqueFields.length > 0 ? (
-                <>
-                  <div className="text-[0.7rem] text-faint">{uniqueFields.length} 个字段</div>
-                  {uniqueFields.map((field) => (
+          <div className="min-h-0 flex-1 space-y-2 overflow-y-auto p-3.5">
+            {uniqueFields.length > 0 ? (
+              <>
+              {uniqueFields.map((field) => (
                     <FieldInput
                       key={field.name}
                       field={field}
@@ -759,15 +743,22 @@ function FillSignStudio({ tool }: { tool: ToolDef }) {
                       onChange={(value) => setFieldValues((prev) => ({ ...prev, [field.name]: value }))}
                     />
                   ))}
-                </>
-              ) : (
-                <div className="text-[0.76rem] leading-relaxed text-muted">
-                  这份 PDF 没有可填写的表单字段，可在「签章」中放置签名、日期或文字。
-                </div>
-              )}
-            </div>
-          ) : (
-            <div className="min-h-0 flex-1 space-y-3.5 overflow-y-auto p-3.5">
+              </>
+            ) : (
+              <div className="text-[0.74rem] leading-relaxed text-muted">
+                这份 PDF 没有可填写的表单字段，可在右侧放置签名或文字。
+              </div>
+            )}
+          </div>
+        </div>
+
+        {/* Sign panel */}
+        <div className="panel order-3 flex h-[420px] min-h-0 flex-col overflow-hidden lg:h-full">
+          <div className="flex shrink-0 items-center justify-between border-b border-line px-3.5 py-2.5">
+            <h2 className="text-[0.8rem] font-semibold text-ink">签名与文字</h2>
+            <span className="font-mono text-[0.64rem] text-muted">{stamps.length} 项</span>
+          </div>
+          <div className="min-h-0 flex-1 space-y-3.5 overflow-y-auto p-3.5">
             <div>
               <div className="field-label"><span>签名</span></div>
               <button type="button" className="btn btn-primary btn-sm btn-block" onClick={() => setSigOpen(true)}>
@@ -934,8 +925,7 @@ function FillSignStudio({ tool }: { tool: ToolDef }) {
               </div>
             ) : null}
 
-            </div>
-          )}
+          </div>
         </div>
       </div>
 
@@ -1002,11 +992,11 @@ function FieldInput({
 }) {
   const id = `field-input-${field.name}`;
   const className = cn(
-    "rounded-lg border p-2.5 transition-colors",
+    "rounded-lg border p-2 transition-colors",
     active ? "border-accent/50 bg-accent/[0.04]" : "border-line bg-panel",
   );
   const label = (
-    <div className="mb-1.5 flex items-center gap-2">
+    <div className="mb-1 flex items-center gap-2">
       <label htmlFor={id} className="min-w-0 flex-1 truncate text-[0.72rem] font-medium text-ink" title={field.name}>
         {field.name || "未命名字段"}
       </label>
@@ -1024,7 +1014,7 @@ function FieldInput({
           <textarea
             id={id}
             aria-label={field.name}
-            className="textarea !min-h-16 !text-[0.8rem]"
+            className="textarea !min-h-[48px] !text-[0.78rem]"
             value={typeof value === "string" ? value : ""}
             maxLength={field.maxLength}
             disabled={field.readOnly}

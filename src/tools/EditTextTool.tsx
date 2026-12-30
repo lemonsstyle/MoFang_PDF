@@ -80,7 +80,7 @@ function describeOriginalFont(style: TextStyleInfo): string {
   else if (/simhei|yahei|heiti|hei|sans|gothic|pingfang|sourcehan|等线|黑/.test(lower)) cn = "黑体";
   else if (/times|georgia/.test(lower)) cn = "衬线体";
   else if (/helvetica|arial|calibri/.test(lower)) cn = "无衬线体";
-  if (clean && cn) return `${cn}（${clean}）`;
+  if (cn) return cn;
   if (clean) return clean;
   return style.serif ? "宋体类" : "黑体类";
 }
@@ -283,7 +283,7 @@ function EditTextStudio({ tool }: { tool: ToolDef }) {
   const fitScale = pageData
     ? Math.min(
         Math.max(0.1, (viewerSize.width - 24) / pageData.width),
-        Math.max(0.1, (viewerSize.height - 46) / pageData.height),
+        Math.max(0.1, (viewerSize.height - 24) / pageData.height),
       )
     : 1;
   const baseWidth = pageData ? Math.max(160, pageData.width * fitScale) : 320;
@@ -384,7 +384,7 @@ function EditTextStudio({ tool }: { tool: ToolDef }) {
         customSize: "",
         colorHex: colors.textHex,
         coverColorHex: colors.backgroundHex,
-        autoShrink: true,
+        autoShrink: false,
         wrap: false,
         align: "left",
       };
@@ -568,14 +568,154 @@ function EditTextStudio({ tool }: { tool: ToolDef }) {
 
   return (
     <div className="flex min-h-0 flex-col gap-3 lg:h-full">
-      <div className="grid gap-4 lg:min-h-0 lg:flex-1 lg:grid-cols-[minmax(0,1fr)_336px]">
+      <div className="grid gap-4 lg:min-h-0 lg:flex-1 lg:grid-cols-[300px_minmax(0,1fr)_310px]">
+        {/* Editor panel */}
+        <div className="panel order-2 min-h-0 overflow-y-auto p-4 lg:order-1">
+            {selectedEdit ? (
+              <div className="space-y-3">
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-2">
+                    <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-accent/10 text-accent">
+                      <Type className="h-3.5 w-3.5" />
+                    </span>
+                    <div className="text-[0.84rem] font-semibold text-ink">编辑第 {selectedEdit.pageNumber + 1} 页文字</div>
+                  </div>
+                  <button type="button" className="btn btn-icon btn-sm btn-ghost" onClick={deselect} aria-label="关闭编辑面板">
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+
+                <div className="truncate text-[0.72rem] text-muted" title={selectedEdit.originalText}>
+                  原文：{selectedEdit.originalText}
+                </div>
+
+                <Field label="替换为">
+                  <textarea
+                    className="textarea !min-h-[52px] !text-[0.78rem]"
+                    rows={2}
+                    value={selectedEdit.newText}
+                    onChange={(e) => patchSelected({ newText: e.target.value })}
+                    placeholder="输入新文字，留空则删除"
+                  />
+                </Field>
+
+                <Field label="字体" hint={`原字体：${selectedEdit.originalFontLabel || FONT_LABELS[selectedEdit.originalFontGuess]}`}>
+                  <select
+                    className="select"
+                    value={selectedEdit.fontKey}
+                    onChange={(e) => patchSelected({ fontKey: e.target.value as TextEditFontKey })}
+                  >
+                    {FONT_KEYS.map((key) => (
+                      <option key={key} value={key}>
+                        {FONT_LABELS[key]}
+                      </option>
+                    ))}
+                  </select>
+                </Field>
+
+                {selectedEdit.lowContrast ? (
+                  <div className="flex items-start gap-2 rounded-lg border border-warn/30 bg-warnsoft px-3 py-2 text-[0.7rem] leading-relaxed text-warn">
+                    <TriangleAlert className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                    这段文字与背景对比很低，可能是扫描件隐藏文字层，修改后会叠加在原图上。
+                  </div>
+                ) : null}
+
+                <div className="space-y-2.5 rounded-lg border border-line bg-paper2/60 p-2.5">
+                  <div className="grid grid-cols-2 gap-3">
+                    <Field label="字号覆盖">
+                      <input
+                        type="number"
+                        min={4}
+                        max={200}
+                        step={0.5}
+                        className="input font-mono"
+                        value={selectedEdit.customSize}
+                        onChange={(e) => patchSelected({ customSize: e.target.value })}
+                        placeholder={`自动 ${selectedEdit.fontSize.toFixed(1)}`}
+                      />
+                    </Field>
+                    <Field label="对齐方式">
+                      <Segmented
+                        block
+                        value={selectedEdit.align}
+                        onChange={(align) => patchSelected({ align })}
+                        options={[
+                          { value: "left", label: "左" },
+                          { value: "center", label: "中" },
+                          { value: "right", label: "右" },
+                        ]}
+                      />
+                    </Field>
+                  </div>
+
+                  <div className="space-y-2">
+                    <Toggle
+                      checked={selectedEdit.autoShrink}
+                      onChange={(autoShrink) => patchSelected({ autoShrink })}
+                      label="超出时缩小字号"
+                    />
+                    <Toggle
+                      checked={selectedEdit.wrap}
+                      onChange={(wrap) => patchSelected({ wrap })}
+                      label="自动换行"
+                    />
+                  </div>
+
+                  <ColorField
+                    label="文字颜色"
+                    value={selectedEdit.colorHex}
+                    onChange={(colorHex) => patchSelected({ colorHex })}
+                  />
+                  <ColorField
+                    label="遮盖色"
+                    value={selectedEdit.coverColorHex}
+                    onChange={(coverColorHex) => patchSelected({ coverColorHex })}
+                  />
+                </div>
+
+                {isDraft ? (
+                  <div className="border-t border-line pt-2.5">
+                    <button type="button" className="btn btn-sm btn-quiet btn-block" onClick={deselect}>
+                      取消
+                    </button>
+                  </div>
+                ) : (
+                  <div className="flex items-center gap-2 border-t border-line pt-2.5">
+                    <button type="button" className="btn btn-sm btn-primary flex-1" onClick={deselect}>
+                      <Check className="h-3.5 w-3.5" /> 完成
+                    </button>
+                    <button type="button" className="btn btn-sm btn-quiet" onClick={() => removeEdit(selectedEdit.id)}>
+                      <Undo2 className="h-3.5 w-3.5" /> 还原原文
+                    </button>
+                  </div>
+                )}
+              </div>
+            ) : (
+              <div className="space-y-3">
+                <div className="flex items-center gap-2">
+                  <span className="flex h-7 w-7 items-center justify-center rounded-lg border border-line bg-paper2 text-accent">
+                    <MousePointer2 className="h-3.5 w-3.5" />
+                  </span>
+                  <div className="text-[0.82rem] font-semibold text-ink">选择要修改的文字</div>
+                </div>
+                <p className="text-[0.74rem] leading-relaxed text-muted">
+                  点击页面中的任意一行文字开始修改。
+                </p>
+                {samplingKey ? (
+                  <div className="flex items-center gap-2 text-[0.72rem] text-muted">
+                    <LoaderCircle className="h-3.5 w-3.5 animate-spin-slow" /> 正在采样文字与背景颜色…
+                  </div>
+                ) : null}
+              </div>
+            )}
+        </div>
+
         {/* Viewer */}
-        <div className="panel flex min-w-0 flex-col overflow-hidden">
+        <div className="panel order-1 flex min-w-0 flex-col overflow-hidden lg:order-2">
           <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-line px-3 py-2">
             <span className="truncate text-[0.8rem] font-semibold text-ink max-w-[200px]" title={originalFile.name}>
               {originalFile.name}
             </span>
-            <span className="chip !h-5 !text-[0.62rem]">{textPages.length} 页 · {edits.length} 处修改</span>
             <div className="ml-auto flex items-center gap-1">
               <button type="button" className="btn btn-icon btn-sm btn-ghost" onClick={() => goToPage(currentPage - 1)} disabled={currentPage <= 0} aria-label="上一页">
                 <ChevronLeft className="h-4 w-4" />
@@ -609,7 +749,7 @@ function EditTextStudio({ tool }: { tool: ToolDef }) {
             </div>
           ) : null}
 
-          <div ref={viewerRef} className="min-h-[240px] flex-1 overflow-auto p-3" style={{ background: "var(--c-surface-2)" }}>
+          <div ref={viewerRef} className="min-h-[240px] flex-1 overflow-auto p-3 lg:min-h-0" style={{ background: "var(--c-surface-2)" }}>
             {pageData ? (
               <div className="mx-auto" style={{ width: displayWidth }}>
                 <div
@@ -670,8 +810,9 @@ function EditTextStudio({ tool }: { tool: ToolDef }) {
                             style={{
                               left,
                               top,
-                              width,
-                              height,
+                              width: edit.wrap ? width : "max-content",
+                              minWidth: width,
+                              minHeight: height,
                               backgroundColor: edit.coverColorHex,
                             }}
                             title={`正在编辑：${edit.originalText}`}
@@ -732,7 +873,6 @@ function EditTextStudio({ tool }: { tool: ToolDef }) {
                     })}
                   </div>
                 </div>
-                <div className="mt-2 text-center text-[0.68rem] text-faint">点击文字行开始修改</div>
               </div>
             ) : null}
           </div>
@@ -766,236 +906,77 @@ function EditTextStudio({ tool }: { tool: ToolDef }) {
           ) : null}
         </div>
 
-        {/* Editor panel */}
-        <div className="flex min-h-0 flex-col gap-3">
-          <div className="panel min-h-0 flex-1 overflow-y-auto p-4">
-            {selectedEdit ? (
-              <div className="space-y-3.5">
-                <div className="flex items-center justify-between">
-                  <div className="flex items-center gap-2">
-                    <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-accent/10 text-accent">
-                      <Type className="h-3.5 w-3.5" />
-                    </span>
-                    <div className="text-[0.84rem] font-semibold text-ink">编辑第 {selectedEdit.pageNumber + 1} 页文字</div>
-                  </div>
-                  <button type="button" className="btn btn-icon btn-sm btn-ghost" onClick={deselect} aria-label="关闭编辑面板">
-                    <X className="h-3.5 w-3.5" />
+
+        {/* Edit list */}
+        <div className="panel order-3 min-h-0 overflow-y-auto p-3.5 lg:order-3">
+          <div className="mb-2 flex items-center justify-between">
+            <div className="text-[0.8rem] font-semibold text-ink">修改列表</div>
+            <span className="font-mono text-[0.64rem] text-muted">{edits.length} 项</span>
+          </div>
+          {edits.length === 0 ? (
+            <div className="rounded-lg border border-dashed border-line px-3 py-5 text-center text-[0.72rem] text-muted">
+              还没有修改。点击页面文字即可添加第一项。
+            </div>
+          ) : (
+            <div className="space-y-1.5">
+              {edits.map((edit) => (
+                <div
+                  key={edit.id}
+                  className={cn(
+                    "group flex items-center gap-2 rounded-lg border px-2.5 py-2 transition",
+                    selectedKey === edit.id ? "border-accent/55 bg-accent/5" : "border-line bg-panel hover:border-linestrong",
+                  )}
+                >
+                  <button
+                    type="button"
+                    className="min-w-0 flex-1 text-left"
+                    onClick={() => {
+                      sampleRequestRef.current += 1;
+                      setSamplingKey(null);
+                      setDraft(null);
+                      setCurrentPage(edit.pageNumber);
+                      setSelectedKey(edit.id);
+                    }}
+                  >
+                    <div className="flex items-center gap-1.5">
+                      <span className="rounded bg-paper2 px-1.5 py-0.5 font-mono text-[0.58rem] text-muted">P{edit.pageNumber + 1}</span>
+                      <span className="truncate text-[0.72rem] text-ink2 line-through decoration-faint/70">{edit.originalText}</span>
+                    </div>
+                    <div className="mt-0.5 flex items-center gap-1 text-[0.72rem] text-ink">
+                      <ArrowRight className="h-3 w-3 shrink-0 text-faint" />
+                      <span className="truncate">{edit.newText || "（删除原文）"}</span>
+                    </div>
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-icon btn-sm btn-ghost opacity-60 hover:!text-danger group-hover:opacity-100"
+                    onClick={() => removeEdit(edit.id)}
+                    aria-label="移除此项修改"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
                   </button>
                 </div>
-
-                <div>
-                  <div className="field-label"><span>原文</span></div>
-                  <div className="max-h-16 overflow-y-auto rounded-lg border border-line bg-paper2 px-2.5 py-2 text-[0.76rem] leading-relaxed text-ink2">
-                    {selectedEdit.originalText}
-                  </div>
-                </div>
-
-                <Field label="替换为" hint="留空则只删除原文字；支持中文、英文与换行。">
-                  <textarea
-                    className="textarea"
-                    rows={2}
-                    value={selectedEdit.newText}
-                    onChange={(e) => patchSelected({ newText: e.target.value })}
-                    placeholder="输入新的文字…"
-                  />
-                </Field>
-
-                <Field label="字体" hint={`原字体：${selectedEdit.originalFontLabel || FONT_LABELS[selectedEdit.originalFontGuess]}`}>
-                  <select
-                    className="select"
-                    value={selectedEdit.fontKey}
-                    onChange={(e) => patchSelected({ fontKey: e.target.value as TextEditFontKey })}
-                  >
-                    {FONT_KEYS.map((key) => (
-                      <option key={key} value={key}>
-                        {FONT_LABELS[key]}
-                      </option>
-                    ))}
-                  </select>
-                </Field>
-
-                {selectedEdit.lowContrast ? (
-                  <div className="flex items-start gap-2 rounded-lg border border-warn/30 bg-warnsoft px-3 py-2 text-[0.7rem] leading-relaxed text-warn">
-                    <TriangleAlert className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-                    这段文字与背景对比很低，可能是扫描件上的隐藏文字层。修改后会叠加在原图上，效果可能与原稿不一致。
-                  </div>
-                ) : null}
-
-                <details className="group rounded-lg border border-line bg-paper2/60">
-                  <summary className="flex cursor-pointer list-none select-none items-center justify-between px-3 py-2 text-[0.76rem] text-ink2 hover:text-ink [&::-webkit-details-marker]:hidden">
-                    <span>字体样式与颜色</span>
-                    <ChevronDown className="h-3.5 w-3.5 shrink-0 text-muted transition-transform group-open:rotate-180" />
-                  </summary>
-                  <div className="space-y-3.5 border-t border-line p-3">
-                    <div className="grid grid-cols-2 gap-3">
-                      <Field label="字号覆盖">
-                        <input
-                          type="number"
-                          min={4}
-                          max={200}
-                          step={0.5}
-                          className="input font-mono"
-                          value={selectedEdit.customSize}
-                          onChange={(e) => patchSelected({ customSize: e.target.value })}
-                          placeholder={`自动 ${selectedEdit.fontSize.toFixed(1)}`}
-                        />
-                      </Field>
-                      <Field label="对齐方式">
-                        <Segmented
-                          block
-                          value={selectedEdit.align}
-                          onChange={(align) => patchSelected({ align })}
-                          options={[
-                            { value: "left", label: "左" },
-                            { value: "center", label: "中" },
-                            { value: "right", label: "右" },
-                          ]}
-                        />
-                      </Field>
-                    </div>
-
-                    <div className="space-y-2.5 rounded-lg border border-line bg-paper2/60 p-3">
-                      <Toggle
-                        checked={selectedEdit.autoShrink}
-                        onChange={(autoShrink) => patchSelected({ autoShrink })}
-                        label="自动缩小以适配原行宽"
-                        hint="超出原行宽时按比例缩小字号。"
-                      />
-                      <Toggle
-                        checked={selectedEdit.wrap}
-                        onChange={(wrap) => patchSelected({ wrap })}
-                        label="长文本自动换行"
-                        hint="超出时换行，可能与下方内容重叠。"
-                      />
-                    </div>
-
-                    <ColorField
-                      label="文字颜色"
-                      value={selectedEdit.colorHex}
-                      onChange={(colorHex) => patchSelected({ colorHex })}
-                    />
-                    <ColorField
-                      label="回退遮盖色"
-                      value={selectedEdit.coverColorHex}
-                      onChange={(coverColorHex) => patchSelected({ coverColorHex })}
-                    />
-                    <p className="text-[0.68rem] leading-relaxed text-muted">
-                      颜色默认自动采样；遮盖色仅在移除失败时使用。
-                    </p>
-                  </div>
-                </details>
-
-                {isDraft ? (
-                  <div className="flex items-center gap-2 border-t border-line pt-3">
-                    <p className="flex-1 text-[0.68rem] leading-relaxed text-muted">修改任意内容后会加入修改列表。</p>
-                    <button type="button" className="btn btn-sm btn-quiet" onClick={deselect}>
-                      取消
-                    </button>
-                  </div>
-                ) : (
-                  <div className="flex items-center gap-2 border-t border-line pt-3">
-                    <button type="button" className="btn btn-sm btn-primary flex-1" onClick={deselect}>
-                      <Check className="h-3.5 w-3.5" /> 完成
-                    </button>
-                    <button type="button" className="btn btn-sm btn-quiet" onClick={() => removeEdit(selectedEdit.id)}>
-                      <Undo2 className="h-3.5 w-3.5" /> 还原原文
-                    </button>
-                  </div>
-                )}
-              </div>
-            ) : (
-              <div className="space-y-3">
-                <div className="flex items-center gap-2">
-                  <span className="flex h-7 w-7 items-center justify-center rounded-lg border border-line bg-paper2 text-accent">
-                    <MousePointer2 className="h-3.5 w-3.5" />
-                  </span>
-                  <div className="text-[0.82rem] font-semibold text-ink">选择要修改的文字</div>
-                </div>
-                <p className="text-[0.74rem] leading-relaxed text-muted">
-                  点击左侧页面中的任意一行文字开始修改。
-                </p>
-                <div className="rounded-lg border border-line bg-paper2/60 p-3 text-[0.7rem] leading-relaxed text-muted">
-                  导出时优先移除原文字并原位重写，保留背景；无法处理时回退为背景遮盖，并在报告中说明。
-                </div>
-                {samplingKey ? (
-                  <div className="flex items-center gap-2 text-[0.72rem] text-muted">
-                    <LoaderCircle className="h-3.5 w-3.5 animate-spin-slow" /> 正在采样文字与背景颜色…
-                  </div>
-                ) : null}
-              </div>
-            )}
-          </div>
-
-          <div className="panel max-h-[34%] min-h-0 shrink-0 overflow-y-auto p-3.5">
-            <div className="mb-2 flex items-center justify-between">
-              <div className="text-[0.8rem] font-semibold text-ink">修改列表</div>
-              <span className="font-mono text-[0.64rem] text-muted">{edits.length} 项</span>
+              ))}
             </div>
-            {edits.length === 0 ? (
-              <div className="rounded-lg border border-dashed border-line px-3 py-5 text-center text-[0.72rem] text-muted">
-                还没有修改。点击页面文字即可添加第一项。
-              </div>
-            ) : (
-              <div className="space-y-1.5">
-                {edits.map((edit) => (
-                  <div
-                    key={edit.id}
-                    className={cn(
-                      "group flex items-center gap-2 rounded-lg border px-2.5 py-2 transition",
-                      selectedKey === edit.id ? "border-accent/55 bg-accent/5" : "border-line bg-panel hover:border-linestrong",
-                    )}
-                  >
-                    <button
-                      type="button"
-                      className="min-w-0 flex-1 text-left"
-                      onClick={() => {
-                        sampleRequestRef.current += 1;
-                        setSamplingKey(null);
-                        setDraft(null);
-                        setCurrentPage(edit.pageNumber);
-                        setSelectedKey(edit.id);
-                      }}
-                    >
-                      <div className="flex items-center gap-1.5">
-                        <span className="rounded bg-paper2 px-1.5 py-0.5 font-mono text-[0.58rem] text-muted">P{edit.pageNumber + 1}</span>
-                        <span className="truncate text-[0.72rem] text-ink2 line-through decoration-faint/70">{edit.originalText}</span>
-                      </div>
-                      <div className="mt-0.5 flex items-center gap-1 text-[0.72rem] text-ink">
-                        <ArrowRight className="h-3 w-3 shrink-0 text-faint" />
-                        <span className="truncate">{edit.newText || "（删除原文）"}</span>
-                      </div>
-                    </button>
-                    <button
-                      type="button"
-                      className="btn btn-icon btn-sm btn-ghost opacity-60 hover:!text-danger group-hover:opacity-100"
-                      onClick={() => removeEdit(edit.id)}
-                      aria-label="移除此项修改"
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                    </button>
-                  </div>
-                ))}
-              </div>
-            )}
-            {edits.length > 0 ? (
-              <button
-                type="button"
-                className="mt-2.5 text-[0.68rem] text-muted hover:text-danger"
-                onClick={() => {
-                  const snapshot = [...edits];
-                  setEdits([]);
-                  deselect();
-                  toast({
-                    kind: "info",
-                    title: `已清空 ${snapshot.length} 项修改`,
-                    action: { label: "撤销", onClick: () => setEdits(snapshot) },
-                  });
-                }}
-              >
-                清空全部修改
-              </button>
-            ) : null}
-          </div>
+          )}
+          {edits.length > 0 ? (
+            <button
+              type="button"
+              className="mt-2.5 text-[0.68rem] text-muted hover:text-danger"
+              onClick={() => {
+                const snapshot = [...edits];
+                setEdits([]);
+                deselect();
+                toast({
+                  kind: "info",
+                  title: `已清空 ${snapshot.length} 项修改`,
+                  action: { label: "撤销", onClick: () => setEdits(snapshot) },
+                });
+              }}
+            >
+              清空全部修改
+            </button>
+          ) : null}
         </div>
       </div>
 

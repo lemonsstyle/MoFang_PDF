@@ -90,6 +90,20 @@ describe("content stream text editing", () => {
     expect(result.results[0].lines).toHaveLength(1);
   });
 
+  it("keeps original font size when a replacement grows longer", async () => {
+    const { bytes } = await makeEditFixture();
+    const result = await applyTextEdits(
+      bytes,
+      [makeEdit({ newText: "Alpha One Extended", autoShrink: false })],
+      { sans: font },
+    );
+    expect(result.results[0].mode).toBe("object");
+    expect(result.results[0].fontSize).toBe(20);
+    expect(result.results[0].lines).toHaveLength(1);
+    const texts = await pdfText(result.bytes);
+    expect(texts[0]).toContain("Alpha One Extended");
+  });
+
   it("wraps long replacement when requested", async () => {
     const { bytes } = await makeEditFixture();
     const result = await applyTextEdits(

@@ -1,5 +1,5 @@
-import { useEffect, useState } from "react";
-import { History, Trash2, X } from "lucide-react";
+import { useEffect } from "react";
+import { ChevronDown, History, ShieldCheck, Trash2, X } from "lucide-react";
 import { usePrivacyStore } from "../lib/privacy";
 import { useOfflineStore } from "../store/offline";
 import { useJobsStore } from "../store/jobs";
@@ -88,107 +88,91 @@ export function PrivacyDrawer() {
   const setOpen = useUiStore((s) => s.setPrivacyOpen);
   const privacy = usePrivacyStore();
   const offline = useOfflineStore();
-  const [filter, setFilter] = useState<"all" | "flagged">("all");
 
   useEscape(open, () => setOpen(false));
   if (!open) return null;
 
-  const flagged = privacy.records.filter((r) => !r.sameOrigin || !["GET", "HEAD", "WS"].includes(r.method) || r.bytesOut > 0);
-  const records = filter === "flagged" ? flagged : privacy.records;
   const clean = privacy.uploadedBytes === 0 && privacy.externalRequests === 0;
+  const offlineText = offline.ready
+    ? offline.builtIn
+      ? "离线可用 · 资源随扩展内置"
+      : `离线可用 · 已缓存 ${offline.cachedFiles || 98} 项`
+    : offline.online
+      ? "在线 · 引擎加载后即可离线"
+      : "离线 · 已加载功能仍可使用";
 
   return (
     <div className="fixed inset-0 z-50">
       <div className="absolute inset-0 bg-[var(--c-overlay)] backdrop-blur-sm animate-fade-in" onClick={() => setOpen(false)} />
       <aside
-        className="drawer-right absolute inset-y-0 right-0 flex w-full max-w-[520px] flex-col border-l border-line bg-paper shadow-2xl"
+        className="drawer-right absolute inset-y-0 right-0 flex w-full max-w-[420px] flex-col border-l border-line bg-paper shadow-2xl"
         role="dialog"
         aria-modal="true"
-        aria-label="隐私与网络"
+        aria-label="本机处理"
       >
         <div className="flex items-center gap-3 border-b border-line bg-panel px-5 py-4">
           <span className={cn("flex h-8 w-8 items-center justify-center rounded-lg border", clean ? "border-jade/30 bg-jadesoft text-jade" : "border-danger/30 bg-dangersoft text-danger")}>
-            <ShieldCheckIcon />
+            <ShieldCheck className="h-4 w-4" />
           </span>
           <div className="flex-1">
-            <h2 className="font-display text-xl leading-none text-ink">隐私与网络</h2>
-            <p className="mt-1.5 text-[0.7rem] text-muted">实时观测应用发出的每一个请求</p>
+            <h2 className="font-display text-xl leading-none text-ink">本机处理</h2>
+            <p className="mt-1.5 text-[0.7rem] text-muted">文件只在本机处理，不会上传。</p>
           </div>
           <button type="button" className="btn btn-icon btn-sm btn-ghost" onClick={() => setOpen(false)} aria-label="关闭隐私面板">
             <X className="h-4 w-4" />
           </button>
         </div>
 
-        <div className="min-h-0 flex-1 overflow-y-auto p-4 space-y-4">
+        <div className="min-h-0 flex-1 space-y-3 overflow-y-auto p-4">
           <div className="grid grid-cols-2 gap-2.5">
             <div className="rounded-xl border border-line bg-panel p-3.5">
-              <div className="text-[0.66rem] tracking-wider text-faint">上传字节</div>
+              <div className="text-[0.68rem] text-muted">上传字节</div>
               <div
                 data-testid="uploaded-bytes"
                 className={cn("mt-1 font-mono text-[1.35rem] tabular-nums", privacy.uploadedBytes === 0 ? "text-accent" : "text-danger")}
               >
                 {privacy.uploadedBytes === 0 ? "0 B" : `${privacy.uploadedBytes} B`}
               </div>
-              <div className="mt-0.5 text-[0.68rem] text-muted">请求体中携带的数据量</div>
             </div>
             <div className="rounded-xl border border-line bg-panel p-3.5">
-              <div className="text-[0.66rem] tracking-wider text-faint">跨域请求</div>
+              <div className="text-[0.68rem] text-muted">跨域请求</div>
               <div
                 data-testid="external-requests"
                 className={cn("mt-1 font-mono text-[1.35rem] tabular-nums", privacy.externalRequests === 0 ? "text-accent" : "text-danger")}
               >
                 {privacy.externalRequests}
               </div>
-              <div className="mt-0.5 text-[0.68rem] text-muted">跨域请求会被浏览器拦截</div>
-            </div>
-            <div className="rounded-xl border border-line bg-panel p-3.5">
-              <div className="text-[0.66rem] tracking-wider text-faint">本机资源加载</div>
-              <div className="mt-1 font-mono text-[1.35rem] tabular-nums text-ink">{privacy.localRequests}</div>
-              <div className="mt-0.5 text-[0.68rem] text-muted">界面、字体与引擎脚本</div>
-            </div>
-            <div className="rounded-xl border border-line bg-panel p-3.5">
-              <div className="text-[0.66rem] tracking-wider text-faint">上传 / 写入请求</div>
-              <div className={cn("mt-1 font-mono text-[1.35rem] tabular-nums", privacy.nonGetRequests === 0 ? "text-ink" : "text-warn")}>
-                {privacy.nonGetRequests}
-              </div>
-              <div className="mt-0.5 text-[0.68rem] text-muted">非只读请求的发送次数</div>
             </div>
           </div>
 
-          <div className="flex items-center gap-2 rounded-xl border border-line bg-panel px-3.5 py-2.5 text-[0.74rem] text-muted">
-            <span className={cn("h-1.5 w-1.5 rounded-full", offline.ready ? "bg-accent" : "bg-gold")} />
-            {offline.ready
-              ? offline.builtIn
-                ? "离线就绪 · 资源随扩展内置"
-                : `离线就绪 · ${offline.cachedFiles || 98} 个资源已缓存`
-              : offline.online
-                ? "在线 · 首次访问后会在后台缓存引擎，随后可离线使用"
-                : "当前离线 · 已加载的功能仍可使用"}
+          <div className="rounded-xl border border-line bg-panel px-3.5 py-2.5 text-[0.72rem] text-muted">
+            <div className="flex items-center gap-2">
+              <span className={cn("h-1.5 w-1.5 shrink-0 rounded-full", offline.ready ? "bg-accent" : "bg-gold")} />
+              <span>{offlineText}</span>
+            </div>
+            <div className="mt-1 pl-3.5 font-mono text-[0.62rem] text-faint">
+              本机资源 {privacy.localRequests} · 写入 {privacy.nonGetRequests}
+            </div>
           </div>
 
-          <div className="rounded-xl border border-line bg-panel p-4">
-            <div className="flex items-center justify-between gap-2">
-              <div>
-                <h3 className="text-[0.8rem] font-semibold text-ink">网络记录</h3>
-                <p className="mt-0.5 text-[0.68rem] text-muted">记录应用发出的网络请求与静态资源加载</p>
-              </div>
-              <div className="segmented">
-                <button type="button" className="segmented-item" data-active={filter === "all"} onClick={() => setFilter("all")}>
-                  全部
-                </button>
-                <button type="button" className="segmented-item" data-active={filter === "flagged"} onClick={() => setFilter("flagged")}>
-                  可疑（{flagged.length}）
-                </button>
-              </div>
-            </div>
-            <div className="mt-3 max-h-[260px] overflow-y-auto rounded-lg border border-line bg-paper">
-              {records.length === 0 ? (
-                <div className="px-3 py-6 text-center text-[0.74rem] text-muted">
-                  {filter === "flagged" ? "没有任何非 GET、跨域或携带上传数据的请求。" : "暂无网络记录。"}
-                </div>
+          <details
+            className="group overflow-hidden rounded-xl border border-line bg-panel"
+            open={!clean}
+          >
+            <summary className="flex cursor-pointer list-none select-none items-center justify-between gap-2 px-3.5 py-3 text-[0.78rem] font-medium text-ink2 hover:text-ink [&::-webkit-details-marker]:hidden">
+              <span className="flex items-center gap-2">
+                <History className="h-3.5 w-3.5 text-muted" />
+                网络记录
+                <span className="font-mono text-[0.64rem] font-normal text-faint">{privacy.records.length}</span>
+              </span>
+              <ChevronDown className="h-3.5 w-3.5 shrink-0 text-muted transition-transform group-open:rotate-180" />
+            </summary>
+            <div className="max-h-[360px] overflow-y-auto border-t border-line bg-paper">
+              {privacy.records.length === 0 ? (
+                <div className="px-3 py-5 text-center text-[0.72rem] text-muted">暂无网络记录。</div>
               ) : (
                 <ul className="divide-y divide-line/70">
-                  {records.map((r) => {
+                  {privacy.records.map((r) => {
                     const risky = !r.sameOrigin || !["GET", "HEAD", "WS"].includes(r.method) || r.bytesOut > 0;
                     return (
                       <li key={r.id} className="flex items-start gap-2.5 px-3 py-2">
@@ -217,24 +201,7 @@ export function PrivacyDrawer() {
                 </ul>
               )}
             </div>
-          </div>
-
-          <div className="rounded-xl border border-line bg-panel p-4">
-            <h3 className="text-[0.8rem] font-semibold text-ink">为什么可以放心</h3>
-            <ul className="mt-2.5 space-y-2 text-[0.74rem] leading-relaxed text-ink2">
-              <li className="flex gap-2"><span className="mt-1.5 h-1 w-1 shrink-0 rounded-full bg-accent" />渲染、编辑、转换与 OCR 都在浏览器本机完成，文档不会进入网络请求。</li>
-              <li className="flex gap-2"><span className="mt-1.5 h-1 w-1 shrink-0 rounded-full bg-accent" />生产构建通过 CSP 限制为同源连接，跨域上传会被浏览器直接拦截。</li>
-              <li className="flex gap-2"><span className="mt-1.5 h-1 w-1 shrink-0 rounded-full bg-accent" />引擎与字体在首次加载后缓存到本机，断网后仍可使用。</li>
-            </ul>
-            <div className="mt-3 rounded-lg border border-line bg-paper p-3">
-              <div className="font-mono text-[0.62rem] tracking-[0.12em] text-faint">自行验证</div>
-              <ol className="mt-1.5 list-decimal space-y-1 pl-4 text-[0.72rem] leading-relaxed text-ink2">
-                <li>打开开发者工具 Network 面板，等待状态显示「离线就绪」。</li>
-                <li>把网络切换为 Offline，刷新页面。</li>
-                <li>转换一份本地 PDF —— 仍可完整导出；Network 中不会出现文档上传请求。</li>
-              </ol>
-            </div>
-          </div>
+          </details>
         </div>
       </aside>
     </div>
@@ -269,11 +236,3 @@ function kindLabel(kind: string): string {
   return map[kind] || kind;
 }
 
-function ShieldCheckIcon() {
-  return (
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="h-4 w-4">
-      <path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z" />
-      <path d="m9 12 2 2 4-4" />
-    </svg>
-  );
-}

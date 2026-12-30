@@ -81,7 +81,15 @@ test.describe("交互工作室", () => {
     await page.locator('button[title*="客户：墨方科技有限公司"]').click();
     await expect(page.getByText("编辑第 1 页文字")).toBeVisible();
     await expect(textarea).toHaveValue("客户：墨方科技有限公司");
+    await expect(page.getByRole("switch", { name: "超出时缩小字号" })).toHaveAttribute("aria-checked", "false");
+    const originalBox = await page.locator('button[title*="点击编辑：客户：墨方科技有限公司"]').boundingBox();
+    if (!originalBox) throw new Error("original line box not visible");
     await textarea.fill("客户：墨方新科技有限公司");
+    const previewButton = page.locator('button[title="正在编辑：客户：墨方科技有限公司"]');
+    await expect(previewButton).toBeVisible();
+    const previewBox = await previewButton.boundingBox();
+    if (!previewBox) throw new Error("preview box not visible");
+    expect(previewBox.width).toBeGreaterThan(originalBox.width);
     await page.getByRole("button", { name: /完成/ }).click();
 
     await expect(page.getByText("修改列表")).toBeVisible();
@@ -117,8 +125,7 @@ test.describe("交互工作室", () => {
     await page.locator("#field-input-plan").selectOption("Pro");
     await page.locator("#field-input-payment").selectOption("card");
 
-    // switch to the sign tab and draw a signature
-    await page.getByRole("tab", { name: /签章/ }).click();
+    // draw a signature
     await page.getByRole("button", { name: "手写 / 选择签名" }).click();
     const canvas = page.locator("canvas");
     await expect(canvas).toBeVisible();
