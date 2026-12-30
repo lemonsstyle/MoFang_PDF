@@ -80,6 +80,17 @@ function clamp(v: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, v));
 }
 
+const FIELD_TYPE_LABELS: Record<string, string> = {
+  text: "文本",
+  checkbox: "复选",
+  dropdown: "下拉",
+  radio: "单选",
+  optionlist: "列表",
+  button: "按钮",
+  signature: "签名",
+  unknown: "字段",
+};
+
 function fieldsInitialValues(inspection: FormInspection): Record<string, FieldValue> {
   const values: Record<string, FieldValue> = {};
   for (const field of inspection.fields) {
@@ -437,8 +448,8 @@ function FillSignStudio({ tool }: { tool: ToolDef }) {
           onFiles={(files) => {
             if (files[0]) void loadFile(files[0]);
           }}
-          title="拖入 PDF，填写表单并签署"
-          hint="自动识别文本框、复选框、单选与下拉字段"
+          title="拖入 PDF，填写并签名"
+          hint="识别表单字段，也可手写签名或放置文字"
         />
         {loadingFile ? (
           <div className="flex items-center justify-center gap-2 text-[0.82rem] text-muted">
@@ -448,19 +459,6 @@ function FillSignStudio({ tool }: { tool: ToolDef }) {
         {error ? (
           <div className="rounded-xl border border-danger/25 bg-dangersoft px-4 py-3 text-[0.82rem] text-danger">{error}</div>
         ) : null}
-        <div className="grid gap-3 sm:grid-cols-3">
-          {[
-            { icon: <FileSignature className="h-4 w-4" />, title: "自动识别表单字段", desc: "读取 AcroForm 的文本、复选、单选、下拉与列表字段，直接在页面上高亮定位。" },
-            { icon: <PenTool className="h-4 w-4" />, title: "本机签名板", desc: "手写签名自动裁边，可保存到本机签名库复用；也支持上传 PNG / JPG 签名图片。" },
-            { icon: <MousePointer2 className="h-4 w-4" />, title: "拖拽、缩放、压平", desc: "签名和文字可在页面上自由拖动与缩放；导出时一键压平，成为不可编辑的最终稿。" },
-          ].map((item) => (
-            <div key={item.title} className="card p-4">
-              <span className="flex h-8 w-8 items-center justify-center rounded-lg border border-line bg-paper2 text-accent">{item.icon}</span>
-              <div className="mt-3 text-[0.82rem] font-semibold text-ink">{item.title}</div>
-              <p className="mt-1 text-[0.72rem] leading-relaxed text-muted">{item.desc}</p>
-            </div>
-          ))}
-        </div>
       </div>
     );
   }
@@ -590,7 +588,7 @@ function FillSignStudio({ tool }: { tool: ToolDef }) {
                               focusField(field);
                             }
                           }}
-                          title={`${field.name} · ${field.type}`}
+                          title={`${field.name} · ${FIELD_TYPE_LABELS[field.type] || "字段"}`}
                         >
                           {field.type === "checkbox" ? (
                             <span
@@ -684,9 +682,7 @@ function FillSignStudio({ tool }: { tool: ToolDef }) {
                     ) : null}
                   </div>
                 </div>
-                <div className="mt-2 text-center font-mono text-[0.62rem] tracking-wide text-faint">
-                  虚线框为可填写字段 · 点击字段后在右侧填写 · 签名与文字可拖动，选中后拖动右下角缩放
-                </div>
+                <div className="mt-2 text-center text-[0.68rem] text-faint">点击虚线框填写字段，签名与文字可拖动缩放</div>
               </div>
             )}
           </div>
@@ -728,9 +724,9 @@ function FillSignStudio({ tool }: { tool: ToolDef }) {
                   <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-accent/10 text-accent">
                     <FileSignature className="h-3.5 w-3.5" />
                   </span>
-                  <div>
-                    <div className="text-[0.8rem] font-semibold text-ink">表单字段</div>
-                    <div className="font-mono text-[0.6rem] text-faint">{uniqueFields.length} FIELDS</div>
+                  <div className="flex items-baseline gap-2">
+                    <div className="text-[0.84rem] font-semibold text-ink">表单字段</div>
+                    <div className="text-[0.7rem] text-faint">{uniqueFields.length} 个字段</div>
                   </div>
                 </div>
               </div>
@@ -757,10 +753,7 @@ function FillSignStudio({ tool }: { tool: ToolDef }) {
                 <span className="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-paper2 text-accent">
                   <FileSignature className="h-3.5 w-3.5" />
                 </span>
-                <span>
-                  这份 PDF 没有可识别的表单字段。你仍可以在页面任意位置放置签名、日期或文字，
-                  它们会以矢量/图片形式写入页面并在导出时压平。
-                </span>
+                <span>这份 PDF 没有可填写的表单字段，仍可在页面上放置签名、日期或文字。</span>
               </div>
             </div>
           )}
@@ -770,10 +763,7 @@ function FillSignStudio({ tool }: { tool: ToolDef }) {
               <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-accent/10 text-accent">
                 <PenLine className="h-3.5 w-3.5" />
               </span>
-              <div>
-                <div className="text-[0.8rem] font-semibold text-ink">签名与文字</div>
-                <div className="font-mono text-[0.6rem] text-faint">SIGN · STAMP</div>
-              </div>
+              <div className="text-[0.84rem] font-semibold text-ink">签名与文字</div>
             </div>
 
             <div>
@@ -923,7 +913,7 @@ function FillSignStudio({ tool }: { tool: ToolDef }) {
                           setActiveField(null);
                         }}
                       >
-                        <span className="rounded bg-paper2 px-1.5 py-0.5 font-mono text-[0.58rem] text-muted">P{stamp.pageIndex + 1}</span>
+                        <span className="rounded bg-paper2 px-1.5 py-0.5 text-[0.62rem] text-muted">第 {stamp.pageIndex + 1} 页</span>
                         <span className="truncate text-ink2">
                           {stamp.type === "signature" ? "签名" : stamp.text}
                         </span>
@@ -964,9 +954,6 @@ function FillSignStudio({ tool }: { tool: ToolDef }) {
           <Zap className="h-4 w-4" />
           {hasContent ? `生成 PDF（${uniqueFields.length} 字段 · ${stamps.length} 签章）` : "填写或放置签名后可导出"}
         </button>
-        <span className="hidden items-center gap-1.5 text-[0.68rem] text-muted sm:flex">
-          <Lock className="h-3 w-3 text-jade" /> 本机填写
-        </span>
       </div>
 
       <JobResults toolId="fill-sign" limit={2} />
@@ -1021,8 +1008,8 @@ function FieldInput({
       <label htmlFor={id} className="min-w-0 flex-1 truncate text-[0.72rem] font-medium text-ink" title={field.name}>
         {field.name || "未命名字段"}
       </label>
-      <span className="shrink-0 rounded bg-paper2 px-1.5 py-0.5 font-mono text-[0.56rem] uppercase text-faint">
-        P{field.pageIndex + 1} · {field.type}
+      <span className="shrink-0 rounded bg-paper2 px-1.5 py-0.5 text-[0.6rem] text-faint">
+        第 {field.pageIndex + 1} 页 · {FIELD_TYPE_LABELS[field.type] || "字段"}
       </span>
     </div>
   );
@@ -1073,7 +1060,7 @@ function FieldInput({
             className="h-4 w-4 accent-[var(--c-accent)]"
           />
           <span className="min-w-0 flex-1 truncate text-[0.74rem] text-ink2">{field.name || "复选字段"}</span>
-          <span className="font-mono text-[0.56rem] text-faint">P{field.pageIndex + 1}</span>
+          <span className="text-[0.6rem] text-faint">第 {field.pageIndex + 1} 页</span>
         </label>
       </div>
     );

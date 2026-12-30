@@ -42,7 +42,7 @@ export default function App() {
         跳到主要内容
       </a>
       <Sidebar />
-      <div className="flex min-h-screen min-w-0 flex-col lg:ml-[252px]">
+      <div className="flex min-h-screen min-w-0 flex-col lg:ml-[228px]">
         <TopBar />
         <main id="main-content" tabIndex={-1} className="min-w-0 flex-1 outline-none">
           <Routes>

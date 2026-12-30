@@ -43,10 +43,6 @@ export default function PdfToTxtTool() {
               <input className="input" value={outName} onChange={(e) => setOutName(e.target.value)} />
             </Field>
           </AdvancedOptions>
-          <div className="flex items-start gap-2 text-[0.72rem] leading-relaxed text-muted">
-            <Lock className="mt-0.5 h-3.5 w-3.5 shrink-0 text-jade" />
-            没有文字层的扫描页会如实提示，不会假装提取成功。
-          </div>
         </>
       }
     >

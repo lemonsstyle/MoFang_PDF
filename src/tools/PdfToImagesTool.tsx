@@ -84,10 +84,6 @@ export default function PdfToImagesTool() {
               />
             </Field>
           </AdvancedOptions>
-          <div className="flex items-start gap-2 text-[0.72rem] leading-relaxed text-muted">
-            <Lock className="mt-0.5 h-3.5 w-3.5 shrink-0 text-jade" />
-            每页独立渲染并直接编码为图片，结果可单张下载或打包 ZIP。
-          </div>
         </>
       }
     >

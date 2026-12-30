@@ -5,8 +5,8 @@
     <!--CSP-->
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="color-scheme" content="light dark" />
-    <meta name="theme-color" content="#f5f1e8" media="(prefers-color-scheme: light)" />
-    <meta name="theme-color" content="#12110f" media="(prefers-color-scheme: dark)" />
+    <meta name="theme-color" content="#f4f4f1" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#111311" media="(prefers-color-scheme: dark)" />
     <meta
       name="description"
       content="墨方 PDF：运行在浏览器里的本地 PDF 工作台。合并、拆分、转换、压缩、OCR、编辑，文件全程留在本机。"
@@ -27,31 +27,28 @@
         flex-direction: column;
         align-items: center;
         justify-content: center;
-        gap: 12px;
-        background: #f4f0e7;
-        color: #1a1815;
+        gap: 10px;
+        background: #f4f4f1;
+        color: #1b1d1a;
         font-family: "PingFang SC", "Noto Sans CJK SC", "Microsoft YaHei", sans-serif;
       }
       [data-theme="dark"] #boot {
-        background: #12110f;
-        color: #eee8db;
+        background: #111311;
+        color: #eceee9;
       }
       #boot img {
-        width: 44px;
-        height: 44px;
-        border-radius: 12px;
+        width: 36px;
+        height: 36px;
+        border-radius: 9px;
       }
       #boot .boot-title {
-        font-family: "Newsreader", "Noto Serif CJK SC", "Songti SC", serif;
-        font-size: 22px;
-        letter-spacing: 0.02em;
+        font-size: 16px;
+        font-weight: 600;
+        letter-spacing: -0.01em;
       }
       #boot .boot-sub {
-        font-family: ui-monospace, "SFMono-Regular", Menlo, monospace;
-        font-size: 10px;
-        letter-spacing: 0.18em;
-        text-transform: uppercase;
-        opacity: 0.55;
+        font-size: 12px;
+        color: #8a8f87;
       }
     </style>
   </head>
@@ -60,7 +57,7 @@
       <div id="boot" role="status" aria-live="polite">
         <img src="/icon.svg" alt="" />
         <div class="boot-title">墨方 PDF</div>
-        <div class="boot-sub">正在加载本机引擎…</div>
+        <div class="boot-sub">正在加载…</div>
       </div>
     </div>
     <noscript>墨方 PDF 需要启用 JavaScript 才能在浏览器本机处理文档。</noscript>

@@ -58,10 +58,6 @@ export default function MergeTool() {
               />
             </Field>
           </AdvancedOptions>
-          <div className="flex items-start gap-2 text-[0.72rem] leading-relaxed text-muted">
-            <Lock className="mt-0.5 h-3.5 w-3.5 shrink-0 text-jade" />
-            页面在本机内存中直接复制拼装，不重新压缩图片，也不上传任何内容。
-          </div>
         </>
       }
     >

@@ -107,10 +107,6 @@ export default function ImagesToPdfTool() {
               />
             </Field>
           </AdvancedOptions>
-          <div className="flex items-start gap-2 text-[0.72rem] leading-relaxed text-muted">
-            <Lock className="mt-0.5 h-3.5 w-3.5 shrink-0 text-jade" />
-            JPG 直接无损嵌入；WebP / GIF 与旋转过的照片会在本机重编码为标准格式。
-          </div>
         </>
       }
     >

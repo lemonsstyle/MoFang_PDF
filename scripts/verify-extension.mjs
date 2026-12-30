@@ -50,7 +50,7 @@ mkdirSync(ARTIFACTS, { recursive: true });
 async function waitForJob(page, timeout = 120_000) {
   const article = page.locator("article").first();
   await article.waitFor({ timeout });
-  const download = article.getByRole("button", { name: /下载结果|下载全部/ }).first();
+  const download = article.getByRole("button", { name: /下载结果|打包下载|下载全部/ }).first();
   await download.waitFor({ timeout });
   return article;
 }
@@ -59,7 +59,7 @@ async function downloadJob(page, name) {
   const article = page.locator("article").first();
   const [dl] = await Promise.all([
     page.waitForEvent("download"),
-    article.getByRole("button", { name: /下载结果|下载全部/ }).first().click(),
+    article.getByRole("button", { name: /下载结果|打包下载|下载全部/ }).first().click(),
   ]);
   const filePath = path.join(ARTIFACTS, `ext-${Date.now()}-${name}`);
   await dl.saveAs(filePath);
@@ -97,10 +97,12 @@ async function main() {
     // 1. Home page + built-in offline status
     await page.goto(base, { waitUntil: "domcontentloaded" });
     await page.locator("h1").waitFor({ timeout: 30_000 });
-    assert((await page.locator("h1").innerText()).includes("留在本机"), "home headline renders");
-    const headerText = await page.locator("header").innerText();
-    assert(headerText.includes("离线就绪"), "header shows offline ready");
-    assert((await page.locator("aside").first().innerText()).includes("资源随扩展内置"), "sidebar shows built-in resources");
+    assert((await page.locator("h1").innerText()).trim() === "工作台", "home headline renders");
+    const privacyButton = page.getByRole("button", { name: "隐私与网络面板" });
+    assert((await privacyButton.getAttribute("data-offline-ready")) === "true", "extension shows offline ready");
+    await privacyButton.click();
+    assert((await page.locator("aside").last().innerText()).includes("资源随扩展内置"), "privacy panel shows built-in resources");
+    await page.keyboard.press("Escape");
     // No web offline Service Worker (sw.js) registered inside extension mode.
     assert(!existsSync(path.join(EXT, "sw.js")), "no web sw.js in extension package");
     const swUrls = await page.evaluate(async () =>

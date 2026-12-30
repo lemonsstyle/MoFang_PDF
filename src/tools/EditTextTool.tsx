@@ -62,7 +62,7 @@ const FONT_KEYS = Object.keys(FONT_LABELS) as TextEditFontKey[];
 
 function cssFontFamily(key: TextEditFontKey): string {
   return key.startsWith("serif")
-    ? '"Newsreader", "Noto Serif CJK SC", "Noto Serif SC", "Songti SC", "SimSun", serif'
+    ? '"Noto Serif CJK SC", "Noto Serif SC", "Songti SC", "SimSun", serif'
     : '"PingFang SC", "Noto Sans CJK SC", "Noto Sans SC", "Microsoft YaHei", sans-serif';
 }
 
@@ -391,8 +391,8 @@ function EditTextStudio({ tool }: { tool: ToolDef }) {
           onFiles={(files) => {
             if (files[0]) void loadFile(files[0]);
           }}
-          title="拖入 PDF，点选任意一行文字直接改写"
-          hint="先读取页面文字坐标与颜色，再让你逐行修改"
+          title="拖入 PDF，开始改字"
+          hint="点击页面文字行直接修改"
         />
         {loadingFile ? (
           <div className="flex items-center justify-center gap-2 text-[0.82rem] text-muted">
@@ -402,31 +402,6 @@ function EditTextStudio({ tool }: { tool: ToolDef }) {
         {error ? (
           <div className="rounded-xl border border-danger/25 bg-dangersoft px-4 py-3 text-[0.82rem] text-danger">{error}</div>
         ) : null}
-        <div className="grid gap-3 sm:grid-cols-3">
-          {[
-            {
-              icon: <Type className="h-4 w-4" />,
-              title: "对象级重写优先",
-              desc: "解析页面内容流，移除原文字算子，再以相同基线重写新文字——原背景、图片与其它内容保持不动。",
-            },
-            {
-              icon: <Sparkles className="h-4 w-4" />,
-              title: "自动取色",
-              desc: "从渲染像素中采样文字颜色与背景色，作为新文字颜色与回退遮盖色的默认值，可手动调整。",
-            },
-            {
-              icon: <Info className="h-4 w-4" />,
-              title: "如实报告回退",
-              desc: "内容流含不支持结构或无法完整匹配时，自动改用背景遮盖并重写，且会在任务报告里逐项标明。",
-            },
-          ].map((item) => (
-            <div key={item.title} className="card p-4">
-              <span className="flex h-8 w-8 items-center justify-center rounded-lg border border-line bg-paper2 text-accent">{item.icon}</span>
-              <div className="mt-3 text-[0.82rem] font-semibold text-ink">{item.title}</div>
-              <p className="mt-1 text-[0.72rem] leading-relaxed text-muted">{item.desc}</p>
-            </div>
-          ))}
-        </div>
       </div>
     );
   }
@@ -647,9 +622,7 @@ function EditTextStudio({ tool }: { tool: ToolDef }) {
                     })}
                   </div>
                 </div>
-                <div className="mt-2 text-center font-mono text-[0.62rem] tracking-wide text-faint">
-                  点击任意文字行开始修改 · 高亮区域为近似预览，导出时由排版引擎重写
-                </div>
+                <div className="mt-2 text-center text-[0.68rem] text-faint">点击文字行开始修改</div>
               </div>
             ) : null}
           </div>
@@ -691,10 +664,7 @@ function EditTextStudio({ tool }: { tool: ToolDef }) {
                     <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-accent/10 text-accent">
                       <Type className="h-3.5 w-3.5" />
                     </span>
-                    <div>
-                      <div className="text-[0.8rem] font-semibold text-ink">编辑第 {selectedEdit.pageNumber + 1} 页文字</div>
-                      <div className="font-mono text-[0.6rem] text-faint">SEGMENT · {selectedEdit.originalText.length} 字符</div>
-                    </div>
+                    <div className="text-[0.84rem] font-semibold text-ink">编辑第 {selectedEdit.pageNumber + 1} 页文字</div>
                   </div>
                   <button type="button" className="btn btn-icon btn-sm btn-ghost" onClick={deselect} aria-label="关闭编辑面板">
                     <X className="h-3.5 w-3.5" />
@@ -764,13 +734,13 @@ function EditTextStudio({ tool }: { tool: ToolDef }) {
                     checked={selectedEdit.autoShrink}
                     onChange={(autoShrink) => patchSelected({ autoShrink })}
                     label="自动缩小以适配原行宽"
-                    hint="新文字比原行宽时按比例缩小字号，避免挤压相邻内容。"
+                    hint="超出原行宽时按比例缩小字号。"
                   />
                   <Toggle
                     checked={selectedEdit.wrap}
                     onChange={(wrap) => patchSelected({ wrap })}
                     label="长文本自动换行"
-                    hint="在原行宽内换行，后续行向下延伸，可能与下方内容重叠。"
+                    hint="超出时换行，可能与下方内容重叠。"
                   />
                 </div>
 
@@ -785,7 +755,7 @@ function EditTextStudio({ tool }: { tool: ToolDef }) {
                   onChange={(coverColorHex) => patchSelected({ coverColorHex })}
                 />
                 <p className="text-[0.68rem] leading-relaxed text-muted">
-                  文字颜色与遮盖色默认从页面像素自动采样。遮盖色仅在对象级移除失败时使用；成功重写时原背景保持不变。
+                  颜色默认自动采样；遮盖色仅在移除失败时使用。
                 </p>
 
                 {isDraft ? (
@@ -815,14 +785,10 @@ function EditTextStudio({ tool }: { tool: ToolDef }) {
                   <div className="text-[0.82rem] font-semibold text-ink">选择要修改的文字</div>
                 </div>
                 <p className="text-[0.74rem] leading-relaxed text-muted">
-                  在左侧页面上点击任意一行文字。系统会读取原始文字、字号与颜色，并在页面上显示近似预览。
+                  点击左侧页面中的任意一行文字开始修改。
                 </p>
                 <div className="rounded-lg border border-line bg-paper2/60 p-3 text-[0.7rem] leading-relaxed text-muted">
-                  <div className="mb-1.5 flex items-center gap-1.5 font-medium text-ink2">
-                    <Info className="h-3.5 w-3.5 text-accent" /> 导出时会发生什么？
-                  </div>
-                  引擎解析页面内容流，定位并移除原文字的绘制算子，再在原基线写入新文字（内嵌字体自动子集化）。
-                  遇到内联图片、复杂字体或无法完整匹配的内容流时会回退为背景遮盖，并在任务报告中逐项标明。
+                  导出时优先移除原文字并原位重写，保留背景；无法处理时回退为背景遮盖，并在报告中说明。
                 </div>
                 {samplingKey ? (
                   <div className="flex items-center gap-2 text-[0.72rem] text-muted">
@@ -927,9 +893,6 @@ function EditTextStudio({ tool }: { tool: ToolDef }) {
           <Zap className="h-4 w-4" />
           {edits.length === 0 ? "先点选文字进行修改" : `生成修改后的 PDF（${edits.length} 项）`}
         </button>
-        <span className="hidden items-center gap-1.5 text-[0.68rem] text-muted sm:flex">
-          <Lock className="h-3 w-3 text-jade" /> 本机重写
-        </span>
       </div>
 
       <JobResults toolId="edit-text" limit={2} />

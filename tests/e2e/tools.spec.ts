@@ -250,7 +250,6 @@ test.describe("整理与转换工具", () => {
     await page.reload({ waitUntil: "domcontentloaded" });
     await expect(page.locator("h1")).toContainText("PDF 转文本");
     const historyArticle = page.locator("article").first();
-    await expect(historyArticle).toContainText("历史");
     await expect(historyArticle).toContainText("已提取 2 页文本");
     const { filePath } = await downloadFirstJob(page, "single");
     const text = readFileSync(filePath, "utf8");

@@ -43,13 +43,6 @@ export default function PdfToXlsxTool() {
               <input className="input" value={outName} onChange={(e) => setOutName(e.target.value)} />
             </Field>
           </AdvancedOptions>
-          <div className="rounded-lg border border-line bg-paper2/70 px-3 py-2.5 text-[0.72rem] leading-relaxed text-muted">
-            识别结果在任务卡片中提供表格预览。合并单元格、扫描件与多级表头属于启发式的难点，导出后请核对关键数字。
-          </div>
-          <div className="flex items-start gap-2 text-[0.72rem] leading-relaxed text-muted">
-            <Lock className="mt-0.5 h-3.5 w-3.5 shrink-0 text-jade" />
-            XLSX 由自研的轻量 OOXML 写入器直接生成：纯文本保留前导零，普通数字自动转为数值单元格。
-          </div>
         </>
       }
     >

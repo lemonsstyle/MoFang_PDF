@@ -104,7 +104,7 @@ test.describe("交互工作室", () => {
   test("填写与签名：填写表单、手写签名、放置文字并压平", async ({ page }) => {
     await openTool(page, "fill-sign");
     await uploadFiles(page, ["form.pdf"]);
-    await expect(page.getByText("7 FIELDS")).toBeVisible({ timeout: 30_000 });
+    await expect(page.getByText("7 个字段", { exact: true })).toBeVisible({ timeout: 30_000 });
 
     await page.locator("#field-input-full_name").fill("张三");
     await page.locator("#field-input-email").fill("zhang@example.com");

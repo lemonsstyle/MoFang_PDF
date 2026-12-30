@@ -119,8 +119,8 @@ function SortablePlanCard({
           <GripVertical className="h-3.5 w-3.5" />
         </button>
         <span className="font-mono text-[0.66rem] tabular-nums text-ink2">{String(index + 1).padStart(2, "0")}</span>
-        <span className="ml-auto font-mono text-[0.58rem] text-faint">
-          源 {item.source + 1} · P{item.page + 1}
+        <span className="ml-auto text-[0.62rem] text-faint">
+          {item.source + 1 > 1 ? `来源 ${item.source + 1} · ` : ""}第 {item.page + 1} 页
         </span>
       </div>
       <div className="relative flex h-[150px] items-center justify-center overflow-hidden bg-paper2/80 p-1">
@@ -315,7 +315,7 @@ function OrganizeStudio({ tool }: { tool: ToolDef }) {
             if (files[0]) void loadPrimary(files[0]);
           }}
           title="拖入 PDF，开始整理页面"
-          hint="单份文档 · 每页渲染为缩略图后即可拖拽重排"
+          hint="单份文档 · 可拖拽重排、旋转、复制或插入其他 PDF"
         />
         {loading ? (
           <div className="flex items-center justify-center gap-2 text-[0.82rem] text-muted">
@@ -325,21 +325,6 @@ function OrganizeStudio({ tool }: { tool: ToolDef }) {
         {error ? (
           <div className="rounded-xl border border-danger/25 bg-dangersoft px-4 py-3 text-[0.82rem] text-danger">{error}</div>
         ) : null}
-        <div className="grid gap-3 sm:grid-cols-3">
-          {[
-            { icon: <Layers className="h-4 w-4" />, title: "拖拽重排", desc: "按下每张缩略图顶部的握把，拖到新的位置。" },
-            { icon: <RotateCw className="h-4 w-4" />, title: "旋转 · 复制 · 删除", desc: "每页独立调整角度，可复制页面或移除不需要的页。" },
-            { icon: <FilePlus2 className="h-4 w-4" />, title: "插入其他 PDF", desc: "把另一份 PDF 的页面追加进来，一起排序导出。" },
-          ].map((item) => (
-            <div key={item.title} className="card p-4">
-              <span className="flex h-8 w-8 items-center justify-center rounded-lg border border-line bg-paper2 text-accent">
-                {item.icon}
-              </span>
-              <div className="mt-3 text-[0.82rem] font-semibold text-ink">{item.title}</div>
-              <p className="mt-1 text-[0.72rem] leading-relaxed text-muted">{item.desc}</p>
-            </div>
-          ))}
-        </div>
       </div>
     );
   }
@@ -354,9 +339,7 @@ function OrganizeStudio({ tool }: { tool: ToolDef }) {
               {sources.length} 个来源 · {plan.length} 页输出
             </span>
           </div>
-          <div className="mt-0.5 text-[0.68rem] text-muted">
-            原文件 {formatBytes(primaryFile.size)} · 拖拽握把调整顺序，修改实时保存在内存中
-          </div>
+          <div className="mt-0.5 text-[0.68rem] text-muted">拖拽调整顺序 · {formatBytes(primaryFile.size)}</div>
         </div>
         <input
           ref={insertInputRef}
@@ -449,9 +432,6 @@ function OrganizeStudio({ tool }: { tool: ToolDef }) {
           <Zap className="h-4 w-4" />
           导出整理后的 PDF
         </button>
-        <span className="hidden items-center gap-1.5 text-[0.68rem] text-muted sm:flex">
-          <Lock className="h-3 w-3 text-jade" /> 本机处理
-        </span>
       </div>
 
       <JobResults toolId="organize" limit={2} />

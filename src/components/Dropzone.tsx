@@ -48,7 +48,7 @@ export function Dropzone({
     <div
       className={cn(
         "dropzone relative cursor-pointer select-none focus-visible:outline-none",
-        compact ? "px-4 py-4" : "px-6 py-10 sm:px-10 sm:py-14",
+        compact ? "px-4 py-3.5" : "px-5 py-6 sm:px-7",
         className,
       )}
       data-drag={drag}
@@ -100,37 +100,33 @@ export function Dropzone({
         }}
       />
       {compact ? (
-        <div className="flex items-center justify-between gap-3">
-          <div className="flex items-center gap-3 min-w-0">
-            <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-accent/10 text-accent">
-              <FileUp className="h-4 w-4" />
-            </span>
-            <div className="min-w-0">
-              <div className="text-sm font-medium text-ink truncate">
-                {title || (drag ? "松开以添加文件" : "拖入文件，或点击选择")}
-              </div>
-              <div className="text-[0.72rem] text-muted truncate">
-                {hint || `支持 ${kindLabel(kind)}${multiple ? " · 可多选" : ""}`}
-              </div>
+        <div className="flex items-center gap-3">
+          <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-accent-soft text-accent">
+            <FileUp className="h-4 w-4" />
+          </span>
+          <div className="min-w-0 flex-1">
+            <div className="truncate text-[0.84rem] font-medium text-ink">
+              {title || (drag ? "松开以添加文件" : "拖入文件，或点击选择")}
             </div>
+            {hint ? <div className="truncate text-[0.72rem] text-muted">{hint}</div> : null}
           </div>
-          <span className="btn btn-sm btn-quiet shrink-0 pointer-events-none">选择文件</span>
+          <span className="btn btn-sm btn-quiet pointer-events-none shrink-0">选择文件</span>
         </div>
       ) : (
-        <div className="flex flex-col items-center text-center">
-          <div
-            className={cn(
-              "mb-5 flex h-14 w-14 items-center justify-center rounded-2xl border border-line bg-panel text-accent shadow-[0_8px_24px_-12px_rgba(0,0,0,0.25)] transition-transform",
-              drag && "scale-105",
-            )}
-          >
-            <UploadCloud className="h-6 w-6" />
+        <div className="flex items-center gap-4">
+          <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-accent-soft text-accent">
+            <UploadCloud className="h-5 w-5" />
+          </span>
+          <div className="min-w-0 flex-1">
+            <div className="text-[0.98rem] font-semibold text-ink">
+              {title || (drag ? "松开鼠标，添加文件" : "拖入文件，或点击选择")}
+            </div>
+            <div className="mt-0.5 text-[0.78rem] text-muted">
+              {hint || `支持${kindLabel(kind)}${multiple ? " · 可多选" : ""}`}
+            </div>
+            {children}
           </div>
-          <div className="font-display text-2xl text-ink">{title || (drag ? "松开鼠标，添加文件" : "拖入文件，或点击选择")}</div>
-          <div className="mt-2 text-[0.8rem] text-muted">
-            {hint || `支持 ${kindLabel(kind)}${multiple ? " · 可一次选择多个文件" : ""}`}
-          </div>
-          {children ? <div className="mt-5" onClick={(e) => e.stopPropagation()}>{children}</div> : null}
+          <span className="btn btn-primary pointer-events-none hidden shrink-0 sm:inline-flex">选择文件</span>
         </div>
       )}
     </div>

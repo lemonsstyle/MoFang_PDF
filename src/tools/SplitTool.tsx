@@ -95,10 +95,6 @@ export default function SplitTool() {
               />
             </Field>
           </AdvancedOptions>
-          <div className="flex items-start gap-2 text-[0.72rem] leading-relaxed text-muted">
-            <Lock className="mt-0.5 h-3.5 w-3.5 shrink-0 text-jade" />
-            每个输出文件独立生成，多文件可在结果卡片中一键打包为 ZIP。
-          </div>
         </>
       }
     >

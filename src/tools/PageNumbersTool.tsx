@@ -40,11 +40,8 @@ function PagePreview({ position, format, fontSize, skipFirst }: { position: Posi
   };
   return (
     <div className="card overflow-hidden">
-      <div className="flex items-center justify-between border-b border-line px-4 py-2.5">
-        <span className="text-[0.78rem] font-medium text-ink">页码位置预览</span>
-        <span className="font-mono text-[0.6rem] tracking-wider text-faint">APPROXIMATE</span>
-      </div>
-      <div className="flex justify-center bg-paper2/60 px-4 py-5">
+      <div className="border-b border-line px-4 py-2.5 text-[0.78rem] font-medium text-ink">页码位置预览</div>
+      <div className="flex justify-center px-4 py-5" style={{ background: "var(--c-surface-2)" }}>
         <div className="relative aspect-[1/1.35] w-[190px] overflow-hidden rounded-md border border-line bg-panel shadow-[0_14px_30px_-18px_rgba(0,0,0,0.35)]">
           <div className="space-y-1.5 p-4">
             <div className="h-2 w-1/2 rounded bg-ink/70" />
@@ -159,10 +156,6 @@ export default function PageNumbersTool() {
               <input className="input" value={outName} onChange={(e) => setOutName(e.target.value)} />
             </Field>
           </AdvancedOptions>
-          <div className="flex items-start gap-2 text-[0.72rem] leading-relaxed text-muted">
-            <Lock className="mt-0.5 h-3.5 w-3.5 shrink-0 text-jade" />
-            使用内嵌字体写入数字与中文，导出后不依赖阅读器本地字体。
-          </div>
         </>
       }
     >

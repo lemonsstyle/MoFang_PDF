@@ -120,10 +120,6 @@ export default function PdfToDocxTool() {
               <input className="input" value={outName} onChange={(e) => setOutName(e.target.value)} />
             </Field>
           </AdvancedOptions>
-          <div className="flex items-start gap-2 text-[0.72rem] leading-relaxed text-muted">
-            <Lock className="mt-0.5 h-3.5 w-3.5 shrink-0 text-jade" />
-            DOCX 是 ZIP + XML 结构，完全在浏览器 Worker 内生成，不依赖 LibreOffice 或云端服务。
-          </div>
         </>
       }
     >

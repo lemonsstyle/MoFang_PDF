@@ -13,12 +13,11 @@ import {
 test.describe("隐私、离线与产品壳", () => {
   test("首页、命令面板与实时网络面板", async ({ page }) => {
     await page.goto("/");
-    await expect(page.locator("h1")).toContainText("留在本机");
+    await expect(page.locator("h1")).toHaveText("工作台");
     for (const name of ["合并 PDF", "PDF 转 Word", "OCR 识别", "编辑文本", "填写与签名"]) {
       await expect(page.getByText(name, { exact: true }).first()).toBeVisible();
     }
-    // privacy chip stays at zero
-    await expect(page.getByRole("button", { name: /0 B 上传/ }).first()).toBeVisible();
+    await expect(page.getByRole("button", { name: "隐私与网络面板" })).toBeVisible();
 
     // command palette
     await page.keyboard.press("Control+k");
@@ -34,9 +33,11 @@ test.describe("隐私、离线与产品壳", () => {
     await expect(page.locator("h1")).toContainText("OCR 识别");
 
     // privacy drawer
-    await page.getByRole("button", { name: /0 B 上传/ }).first().click();
+    await page.getByRole("button", { name: "隐私与网络面板" }).click();
     await expect(page.getByRole("heading", { name: "隐私与网络" })).toBeVisible();
-    await expect(page.getByText("监听 fetch / XHR / WebSocket / sendBeacon")).toBeVisible();
+    await expect(page.getByText("记录应用发出的网络请求与静态资源加载")).toBeVisible();
+    await expect(page.getByTestId("uploaded-bytes")).toHaveText("0 B");
+    await expect(page.getByTestId("external-requests")).toHaveText("0");
     await expect(page.getByText("为什么可以放心")).toBeVisible();
   });
 
@@ -68,7 +69,10 @@ test.describe("隐私、离线与产品壳", () => {
     });
     expect(badMethods).toEqual([]);
     expect(external).toEqual([]);
-    await expect(page.getByRole("button", { name: /0 B 上传/ }).first()).toBeVisible();
+    await page.getByRole("button", { name: "隐私与网络面板" }).click();
+    await expect(page.getByTestId("uploaded-bytes")).toHaveText("0 B");
+    await expect(page.getByTestId("external-requests")).toHaveText("0");
+    await page.keyboard.press("Escape");
 
     // Attempt an external upload from the page: CSP must block it and the monitor must record the attempt.
     const outcome = await page.evaluate(async () => {
@@ -80,7 +84,7 @@ test.describe("隐私、离线与产品壳", () => {
       }
     });
     expect(outcome).toBe("blocked");
-    await page.getByRole("button", { name: /上传/ }).first().click();
+    await page.getByRole("button", { name: "隐私与网络面板" }).click();
     await expect(page.getByRole("heading", { name: "隐私与网络" })).toBeVisible();
     await expect(page.getByText("跨域").first()).toBeVisible();
     await expect(page.getByText(/请求体 \d+ B/).first()).toBeVisible();
@@ -89,13 +93,13 @@ test.describe("隐私、离线与产品壳", () => {
 
   test("断网后刷新并离线完成本机 OCR", async ({ page, context }) => {
     await page.goto("/");
-    await expect(page.locator("header")).toContainText("离线就绪", { timeout: 60_000 });
-    await expect(page.getByText(/离线就绪 · \d+ 个资源已缓存/)).toBeVisible();
+    const privacyButton = page.getByRole("button", { name: "隐私与网络面板" });
+    await expect(privacyButton).toHaveAttribute("data-offline-ready", "true", { timeout: 60_000 });
 
     await context.setOffline(true);
     await page.reload({ waitUntil: "domcontentloaded" });
-    await expect(page.locator("h1")).toContainText("留在本机", { timeout: 30_000 });
-    await expect(page.getByText("离线").first()).toBeVisible();
+    await expect(page.locator("h1")).toHaveText("工作台", { timeout: 30_000 });
+    await expect(page.getByRole("button", { name: "隐私与网络面板" })).toHaveAttribute("data-offline-ready", "true");
 
     await page.goto("/tool/ocr");
     await expect(page.locator("h1")).toContainText("OCR 识别");
@@ -113,7 +117,7 @@ test.describe("隐私、离线与产品壳", () => {
 
   test("离线导出 PDF 转图片与 Word 文档", async ({ page, context }) => {
     await page.goto("/");
-    await expect(page.locator("header")).toContainText("离线就绪", { timeout: 60_000 });
+    await expect(page.getByRole("button", { name: "隐私与网络面板" })).toHaveAttribute("data-offline-ready", "true", { timeout: 60_000 });
     await context.setOffline(true);
 
     // PDF → PNG

@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { History, Trash2, X } from "lucide-react";
 import { usePrivacyStore } from "../lib/privacy";
+import { useOfflineStore } from "../store/offline";
 import { useJobsStore } from "../store/jobs";
 import { useUiStore } from "../store/ui";
 import { JobCard } from "./JobCard";
@@ -43,7 +44,7 @@ export function JobsDrawer() {
           <div className="flex-1">
             <h2 className="font-display text-xl leading-none text-ink">任务</h2>
             <p className="mt-1.5 text-[0.7rem] text-muted">
-              {jobs.length} 条记录 · 结果保存在本机 IndexedDB，可离线重新下载
+              {jobs.length} 条记录 · 结果保存在本机，可离线重新下载
             </p>
           </div>
           {historyCount > 0 ? (
@@ -86,6 +87,7 @@ export function PrivacyDrawer() {
   const open = useUiStore((s) => s.privacyOpen);
   const setOpen = useUiStore((s) => s.setPrivacyOpen);
   const privacy = usePrivacyStore();
+  const offline = useOfflineStore();
   const [filter, setFilter] = useState<"all" | "flagged">("all");
 
   useEscape(open, () => setOpen(false));
@@ -120,38 +122,55 @@ export function PrivacyDrawer() {
         <div className="min-h-0 flex-1 overflow-y-auto p-4 space-y-4">
           <div className="grid grid-cols-2 gap-2.5">
             <div className="rounded-xl border border-line bg-panel p-3.5">
-              <div className="text-[0.66rem] uppercase tracking-wider text-faint">上传字节</div>
-              <div className={cn("mt-1 font-mono text-[1.35rem] tabular-nums", privacy.uploadedBytes === 0 ? "text-jade" : "text-danger")}>
+              <div className="text-[0.66rem] tracking-wider text-faint">上传字节</div>
+              <div
+                data-testid="uploaded-bytes"
+                className={cn("mt-1 font-mono text-[1.35rem] tabular-nums", privacy.uploadedBytes === 0 ? "text-accent" : "text-danger")}
+              >
                 {privacy.uploadedBytes === 0 ? "0 B" : `${privacy.uploadedBytes} B`}
               </div>
-              <div className="mt-0.5 text-[0.68rem] text-muted">请求体中携带的数据</div>
+              <div className="mt-0.5 text-[0.68rem] text-muted">请求体中携带的数据量</div>
             </div>
             <div className="rounded-xl border border-line bg-panel p-3.5">
-              <div className="text-[0.66rem] uppercase tracking-wider text-faint">非本机请求</div>
-              <div className={cn("mt-1 font-mono text-[1.35rem] tabular-nums", privacy.externalRequests === 0 ? "text-jade" : "text-danger")}>
+              <div className="text-[0.66rem] tracking-wider text-faint">跨域请求</div>
+              <div
+                data-testid="external-requests"
+                className={cn("mt-1 font-mono text-[1.35rem] tabular-nums", privacy.externalRequests === 0 ? "text-accent" : "text-danger")}
+              >
                 {privacy.externalRequests}
               </div>
-              <div className="mt-0.5 text-[0.68rem] text-muted">跨域请求会被 CSP 拦截</div>
+              <div className="mt-0.5 text-[0.68rem] text-muted">跨域请求会被浏览器拦截</div>
             </div>
             <div className="rounded-xl border border-line bg-panel p-3.5">
-              <div className="text-[0.66rem] uppercase tracking-wider text-faint">本机资源请求</div>
+              <div className="text-[0.66rem] tracking-wider text-faint">本机资源加载</div>
               <div className="mt-1 font-mono text-[1.35rem] tabular-nums text-ink">{privacy.localRequests}</div>
-              <div className="mt-0.5 text-[0.68rem] text-muted">界面、字体、WASM 与引擎脚本</div>
+              <div className="mt-0.5 text-[0.68rem] text-muted">界面、字体与引擎脚本</div>
             </div>
             <div className="rounded-xl border border-line bg-panel p-3.5">
-              <div className="text-[0.66rem] uppercase tracking-wider text-faint">非 GET 请求</div>
+              <div className="text-[0.66rem] tracking-wider text-faint">上传 / 写入请求</div>
               <div className={cn("mt-1 font-mono text-[1.35rem] tabular-nums", privacy.nonGetRequests === 0 ? "text-ink" : "text-warn")}>
                 {privacy.nonGetRequests}
               </div>
-              <div className="mt-0.5 text-[0.68rem] text-muted">POST / PUT / WebSocket 发送</div>
+              <div className="mt-0.5 text-[0.68rem] text-muted">非只读请求的发送次数</div>
             </div>
+          </div>
+
+          <div className="flex items-center gap-2 rounded-xl border border-line bg-panel px-3.5 py-2.5 text-[0.74rem] text-muted">
+            <span className={cn("h-1.5 w-1.5 rounded-full", offline.ready ? "bg-accent" : "bg-gold")} />
+            {offline.ready
+              ? offline.builtIn
+                ? "离线就绪 · 资源随扩展内置"
+                : `离线就绪 · ${offline.cachedFiles || 98} 个资源已缓存`
+              : offline.online
+                ? "在线 · 首次访问后会在后台缓存引擎，随后可离线使用"
+                : "当前离线 · 已加载的功能仍可使用"}
           </div>
 
           <div className="rounded-xl border border-line bg-panel p-4">
             <div className="flex items-center justify-between gap-2">
               <div>
                 <h3 className="text-[0.8rem] font-semibold text-ink">网络记录</h3>
-                <p className="mt-0.5 text-[0.68rem] text-muted">监听 fetch / XHR / WebSocket / sendBeacon 与静态资源加载</p>
+                <p className="mt-0.5 text-[0.68rem] text-muted">记录应用发出的网络请求与静态资源加载</p>
               </div>
               <div className="segmented">
                 <button type="button" className="segmented-item" data-active={filter === "all"} onClick={() => setFilter("all")}>
@@ -186,7 +205,7 @@ export function PrivacyDrawer() {
                             {r.url.replace(/^https?:\/\/[^/]+/, "") || "/"}
                           </div>
                           <div className="mt-0.5 flex flex-wrap items-center gap-x-2 text-[0.62rem] text-faint">
-                            <span>{r.source} · {r.kind}</span>
+                            <span>{sourceLabel(r.source)} · {kindLabel(r.kind)}</span>
                             <span>{r.host}</span>
                             {r.bytesOut > 0 ? <span className="text-danger">请求体 {r.bytesOut} B</span> : null}
                             {!r.sameOrigin ? <span className="text-danger">跨域</span> : null}
@@ -203,9 +222,9 @@ export function PrivacyDrawer() {
           <div className="rounded-xl border border-line bg-panel p-4">
             <h3 className="text-[0.8rem] font-semibold text-ink">为什么可以放心</h3>
             <ul className="mt-2.5 space-y-2 text-[0.74rem] leading-relaxed text-ink2">
-              <li className="flex gap-2"><span className="mt-1.5 h-1 w-1 shrink-0 rounded-full bg-accent" />渲染、编辑、转换、OCR 全部运行在浏览器 Worker 与 WebAssembly 中，文档字节不进入任何网络请求。</li>
-              <li className="flex gap-2"><span className="mt-1.5 h-1 w-1 shrink-0 rounded-full bg-accent" />生产构建通过 CSP 将 <code className="font-mono text-[0.7em]">connect-src</code> 限制为同源，跨域上传会被浏览器直接拦截。</li>
-              <li className="flex gap-2"><span className="mt-1.5 h-1 w-1 shrink-0 rounded-full bg-accent" />Service Worker 首次加载后缓存全部引擎与字体，可在完全断网时继续工作。</li>
+              <li className="flex gap-2"><span className="mt-1.5 h-1 w-1 shrink-0 rounded-full bg-accent" />渲染、编辑、转换与 OCR 都在浏览器本机完成，文档不会进入网络请求。</li>
+              <li className="flex gap-2"><span className="mt-1.5 h-1 w-1 shrink-0 rounded-full bg-accent" />生产构建通过 CSP 限制为同源连接，跨域上传会被浏览器直接拦截。</li>
+              <li className="flex gap-2"><span className="mt-1.5 h-1 w-1 shrink-0 rounded-full bg-accent" />引擎与字体在首次加载后缓存到本机，断网后仍可使用。</li>
             </ul>
             <div className="mt-3 rounded-lg border border-line bg-paper p-3">
               <div className="font-mono text-[0.62rem] tracking-[0.12em] text-faint">自行验证</div>
@@ -220,6 +239,34 @@ export function PrivacyDrawer() {
       </aside>
     </div>
   );
+}
+
+function sourceLabel(source: string): string {
+  const map: Record<string, string> = {
+    static: "静态资源",
+    app: "应用",
+    pdfium: "渲染引擎",
+    convert: "转换引擎",
+    text: "文本分析",
+    ocr: "OCR 引擎",
+  };
+  return map[source] || source;
+}
+
+function kindLabel(kind: string): string {
+  const map: Record<string, string> = {
+    img: "图片",
+    css: "样式",
+    script: "脚本",
+    link: "预加载",
+    fetch: "请求",
+    "worker-fetch": "后台请求",
+    xhr: "请求",
+    websocket: "实时连接",
+    resource: "资源",
+    "other": "资源",
+  };
+  return map[kind] || kind;
 }
 
 function ShieldCheckIcon() {

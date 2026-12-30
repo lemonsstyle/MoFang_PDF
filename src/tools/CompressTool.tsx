@@ -128,10 +128,6 @@ export default function CompressTool() {
               <input className="input" value={outName} onChange={(e) => setOutName(e.target.value)} />
             </Field>
           </AdvancedOptions>
-          <div className="flex items-start gap-2 text-[0.72rem] leading-relaxed text-muted">
-            <Lock className="mt-0.5 h-3.5 w-3.5 shrink-0 text-jade" />
-            图片重编码在 Worker 内通过 OffscreenCanvas 完成，逐图报告可在任务卡片中查看。
-          </div>
         </>
       }
     >

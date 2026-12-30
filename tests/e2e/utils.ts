@@ -25,7 +25,7 @@ export async function waitForFirstJobDone(page: Page, timeout = 100_000) {
   const article = page.locator("article").first();
   await expect(article).toBeVisible({ timeout });
   await expect(
-    article.getByRole("button", { name: /下载结果|下载全部/ }).first(),
+    article.getByRole("button", { name: /下载结果|打包下载|下载全部/ }).first(),
   ).toBeVisible({ timeout });
   return article;
 }
@@ -37,7 +37,7 @@ export async function downloadFirstJob(
   const article = page.locator("article").first();
   const button =
     kind === "zip"
-      ? article.getByRole("button", { name: /下载全部/ }).first()
+      ? article.getByRole("button", { name: /打包下载|下载全部/ }).first()
       : article.getByRole("button", { name: /^下载结果$/ }).first();
   const [download] = await Promise.all([page.waitForEvent("download"), button.click()]);
   const suggestedName = download.suggestedFilename();

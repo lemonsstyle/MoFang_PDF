@@ -82,7 +82,7 @@ python3 scripts/gen-images.py  # 重新生成图片夹具（需要 Pillow）
 python3 scripts/subset-fonts.py # 重新生成 CJK 字体子集（需要 fonts-noto-cjk）
 ```
 
-> 当前环境已有一个生产预览服务运行在 `0.0.0.0:6006`（`scripts/serve.mjs dist 6006`），可直接访问。
+> 本地预览：`pnpm run preview`（`scripts/serve.mjs dist 6006`），访问 `http://localhost:6006`。
 > `dist/` 为纯静态产物，可部署到任意静态托管（需保证 SPA 回退到 `index.html` 与 `.wasm` 的 MIME）。
 
 ---
@@ -99,7 +99,7 @@ python3 scripts/subset-fonts.py # 重新生成 CJK 字体子集（需要 fonts-n
 2. **浏览器级 CSP**：生产构建由 `vite.config.ts` 注入
    `default-src 'self'; connect-src 'self' blob: data:; worker-src 'self' blob:; script-src 'self' 'wasm-unsafe-eval'; object-src 'none' …`
    即使代码存在 bug 尝试向外部 POST，也会被浏览器直接拦截（E2E 中已实测）。
-3. **Service Worker 离线证明**：首次加载后 SW 会后台缓存 98 个静态资源（约 33 MB，含 PDFium WASM、PDF.js、Tesseract 内核与语言包、CJK 字体）。状态栏显示「离线就绪」后：
+3. **Service Worker 离线证明**：首次加载后 SW 会后台缓存 50 个静态资源（约 32.5 MB，含 PDFium WASM、PDF.js、Tesseract 内核与语言包、CJK 字体）。侧栏「本机处理」出现就绪指示（隐私面板显示「离线就绪」）后：
    - 开发者工具 Network → Offline，刷新页面；
    - 仍可执行 OCR、PDF 转图片、PDF 转 Word 等全部功能并下载结果；
    - E2E 已覆盖：**断网刷新后完成本地 OCR**、**断网导出 PNG 与 DOCX**。
@@ -191,11 +191,14 @@ LumosPDF 依赖 PDFium 对象 API + HarfBuzz + 自研排版引擎；本项目在
 
 ## 5. 界面与设计
 
-- 品牌「墨方 PDF」：纸白 / 墨黑 / 朱砂红点缀，Newsreader 衬线标题 + 等宽元信息，细线框、轻微纸纹、编辑排版式首页。
-- 首页：大标题 + 文件收件箱（拖入文件即给出快捷工具）、实时指标带（上传字节、跨域请求、工具数、离线状态）、四组工具卡片、架构示意与「为什么能不上传」叙事、页脚组件许可。
-- 工具页：左侧参数面板（桌面 sticky）+ 右侧收件区/文件列表/主按钮/结果区；空结果提示使用步骤条。
-- 深色主题「夜墨」：完整语义色变量随 `data-theme` 切换，首次绘制前由 `public/theme-init.js` 设置，无闪烁。
-- 无障碍与细节：语义按钮、焦点环、`aria-label`、键盘可操作命令面板与拖拽（dnd-kit KeyboardSensor）、`prefers-reduced-motion` 降级、响应式抽屉导航。
+设计目标只有两点：**好用**，以及**简洁清晰**。视觉与信息架构按此收敛：
+
+- **中性底色 + 单一强调色**：暖白 `#f4f4f1` / 纯白面板 / 墨色文字，只用一种低饱和松石绿（`#2e6b57`）标记主操作、选中态与进度；深色模式使用对应中性色。去掉了纸张纹理、朱砂红、金色、多色标签与投影堆叠。
+- **中文界面，不掺杂装饰性英文**：去掉 `LOCAL STUDIO`、`WORKBENCH`、`TOOLS`、`SEGMENT`、`FIELDS` 等辅助英文与巨大衬线标题；仅在 PDF/PNG/DOCX/OCR 等必要技术名词处保留英文。字体改用系统中文字体栈，不再加载展示型西文字体。
+- **入口即全部，一屏完成**：首页只保留三项：标题与一句说明、横向文件入口（拖入即给出下一步操作）、四组工具列表（整理 / 转换 / 增强 / 编辑）。15 个工具全部在 1440×900 的一屏内可见，无需滚动；移除了首页的指标带、架构图、「为什么能不上传」长文与页脚。
+- **精简工具页**：页头只留标题 + 一句说明；左侧参数面板只保留核心选项，低频项统一收进「更多选项」；重复的「本机处理/0 字节上传」说明、锁定提示与空结果说明全部删除；任务卡片去掉多余状态标签与重复下载按钮。
+- **克制的标记**：顶栏只保留搜索、任务、主题切换三个图标；隐私面板入口收进侧栏底部的一行「本机处理」，离线状态用一个小圆点与 `data-offline-ready` 表示，面板内提供完整数据。
+- **可访问性与交互**：skip link、原生控件标签关联、对话框/抽屉语义与 Esc 关闭、键盘可操作命令面板与拖拽、`prefers-reduced-motion` 降级、响应式抽屉导航。
 
 ---
 
@@ -260,7 +263,7 @@ mofang-pdf/
 │  ├─ e2e/                    25 个 Playwright 用例
 │  └─ fixtures/               生成的 PDF / 图片夹具
 ├─ docs/screenshots/          界面截图（含插件版）
-└─ dist/                      网站版构建产物（含 sw.js；网站版离线缓存 98 个文件）
+└─ dist/                      网站版构建产物（含 sw.js；离线缓存 50 个文件）
 ```
 
 ---
@@ -270,7 +273,7 @@ mofang-pdf/
 ```bash
 pnpm run test            # 29 passed
 pnpm run e2e             # 25 passed（Chromium 161，生产构建 + CSP + Service Worker）
-pnpm run build:extension # extension/dist（104 文件 / 33.1 MB）+ 商店 zip（21.5 MB）
+pnpm run build:extension # extension/dist（56 文件 / 32.5 MB）+ 商店 zip（20.9 MB）
 pnpm run test:extension  # 扩展内 PDF→PNG / OCR / PDF→Word / 编辑文本 全部通过
 ```
 
@@ -296,8 +299,8 @@ pnpm run test:extension  # 扩展内 PDF→PNG / OCR / PDF→Word / 编辑文本
 
 **构建产物参考**（以最终构建为准）
 - 首屏主包约 131 kB gzip，CSS 约 13 kB gzip；各工具按路由懒加载。
-- 离线预缓存 98 个文件 / 约 33 MB（其中 CJK 字体 15 MB、Tesseract 3.9 MB、语言包 4.6 MB、PDFium WASM 5.3 MB、PDF.js worker 1.3 MB、转换 Worker 1.9 MB）。
-- 浏览器插件版：104 个文件 / 33.1 MB 解压态，zip 约 21.5 MB；无后台服务器依赖。
+- 离线预缓存 50 个文件 / 约 32.5 MB（其中 CJK 字体 15 MB、Tesseract 3.9 MB、语言包 4.6 MB、PDFium WASM 5.3 MB、PDF.js worker 1.3 MB、转换 Worker 1.9 MB）。
+- 浏览器插件版：56 个文件 / 32.5 MB 解压态，zip 约 20.9 MB；无后台服务器依赖。
 
 ---
 
@@ -312,7 +315,7 @@ pnpm run test:extension  # 扩展内 PDF→PNG / OCR / PDF→Word / 编辑文本
 详细清单、上架步骤与手动验证方式见 [`extension/README.md`](extension/README.md)。
 
 **为什么插件版更「离线」**
-- 所有资源（PDFium WASM、字体、Tesseract 内核与语言包）随扩展包内置，安装后无需首次联网下载 33 MB。
+- 所有资源（PDFium WASM、字体、Tesseract 内核与语言包）随扩展包内置，安装后无需首次联网下载 32.5 MB。
 - 清单**零权限**：无 `tabs`、`host_permissions`、`storage`；点击工具栏图标仅打开扩展内标签页，用户在页面内自行选择文件。
 - MV3 CSP 限制：`worker-src` 不允许 `blob:`（Chrome 报 *Insecure CSP value*），因此扩展版 CSP 为 `worker-src 'self'`，其余方向仍由 `default-src 'self'` / `connect-src 'self'` 约束；已实测所有 Worker 使用随包 URL 正常创建。
 - 发布产物：`extension/dist/`（加载已解压的扩展程序）与 `extension/releases/mofang-pdf-extension-v1.0.0.zip`。
@@ -350,6 +353,5 @@ pnpm run test:extension  # 扩展内 PDF→PNG / OCR / PDF→Word / 编辑文本
 | `React` / `React Router` | MIT | UI |
 | `Vite` / `Tailwind CSS` / `Vitest` / `Playwright` | MIT / Apache-2.0 | 构建与测试 |
 | Noto Sans/Serif CJK | OFL-1.1 | 内置字体子集 |
-| Newsreader / IBM Plex Mono（@fontsource） | OFL-1.1 | UI 拉丁字体 |
 
 构建产物中已包含 PDFium、Tesseract 等第三方代码，分发时请遵循各自许可与 NOTICE 要求（见 `node_modules/@hyzyla/pdfium/THIRD_PARTY_NOTICES.md`、`node_modules/tesseract.js/LICENSE.md` 等）。

@@ -92,13 +92,6 @@ export default function OcrTool() {
               <input className="input" value={outName} onChange={(e) => setOutName(e.target.value)} />
             </Field>
           </AdvancedOptions>
-          <div className="rounded-lg border border-gold/30 bg-warnsoft px-3 py-2.5 text-[0.72rem] leading-relaxed text-warn">
-            首次识别会加载本机 Tesseract 引擎与语言包（约 7 MB，按所选语言）；之后会缓存在浏览器中，可离线使用。
-          </div>
-          <div className="flex items-start gap-2 text-[0.72rem] leading-relaxed text-muted">
-            <Lock className="mt-0.5 h-3.5 w-3.5 shrink-0 text-jade" />
-            识别过程完全在本机 Worker 中运行，扫描件不会上传到任何 OCR 云服务。
-          </div>
         </>
       }
     >
