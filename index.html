@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <!--CSP-->
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="light dark" />
+    <meta name="theme-color" content="#f5f1e8" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#12110f" media="(prefers-color-scheme: dark)" />
+    <meta
+      name="description"
+      content="墨方 PDF：运行在浏览器里的本地 PDF 工作台。合并、拆分、转换、压缩、OCR、编辑，文件全程留在本机。"
+    />
+    <meta property="og:title" content="墨方 PDF — 本地 PDF 工作台" />
+    <meta property="og:description" content="零上传的浏览器本地 PDF 工具箱：整理、转换、压缩、OCR、改字与签名。" />
+    <meta property="og:type" content="website" />
+    <title>墨方 PDF — 本地 PDF 工作台</title>
+    <link rel="icon" type="image/svg+xml" href="/icon.svg" />
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <script src="/theme-init.js"></script>
+    <style>
+      #boot {
+        position: fixed;
+        inset: 0;
+        z-index: 9999;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 12px;
+        background: #f4f0e7;
+        color: #1a1815;
+        font-family: "PingFang SC", "Noto Sans CJK SC", "Microsoft YaHei", sans-serif;
+      }
+      [data-theme="dark"] #boot {
+        background: #12110f;
+        color: #eee8db;
+      }
+      #boot img {
+        width: 44px;
+        height: 44px;
+        border-radius: 12px;
+      }
+      #boot .boot-title {
+        font-family: "Newsreader", "Noto Serif CJK SC", "Songti SC", serif;
+        font-size: 22px;
+        letter-spacing: 0.02em;
+      }
+      #boot .boot-sub {
+        font-family: ui-monospace, "SFMono-Regular", Menlo, monospace;
+        font-size: 10px;
+        letter-spacing: 0.18em;
+        text-transform: uppercase;
+        opacity: 0.55;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="root">
+      <div id="boot" role="status" aria-live="polite">
+        <img src="/icon.svg" alt="" />
+        <div class="boot-title">墨方 PDF</div>
+        <div class="boot-sub">正在加载本机引擎…</div>
+      </div>
+    </div>
+    <noscript>墨方 PDF 需要启用 JavaScript 才能在浏览器本机处理文档。</noscript>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

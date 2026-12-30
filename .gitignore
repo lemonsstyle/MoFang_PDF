@@ -1,0 +1,10 @@
+node_modules/
+.toolchain/
+test-results/
+playwright-report/
+tests/artifacts/
+*.log
+extension/dist/
+extension/releases/
+dist/
+.DS_Store

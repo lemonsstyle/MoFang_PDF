@@ -1,0 +1,201 @@
+import { expect, test } from "@playwright/test";
+import { readFileSync, statSync } from "node:fs";
+import { PDFDocument } from "pdf-lib";
+import { downloadFirstJob, openTool, uploadFiles, waitForFirstJobDone } from "./utils";
+
+test.describe("交互工作室", () => {
+  test("整理页面：旋转、复制、拖拽重排并导出", async ({ page }) => {
+    await openTool(page, "organize");
+    await uploadFiles(page, ["simple-a.pdf"]);
+    await expect(page.getByText("1 个来源 · 2 页输出")).toBeVisible();
+    const cards = page.getByTestId("plan-card");
+    await expect(cards).toHaveCount(2);
+
+    // rotate page 1 clockwise
+    await page.getByRole("button", { name: "顺时针旋转 90°" }).first().click();
+    await expect(cards.first()).toHaveAttribute("data-rotation", "90");
+
+    // drag page 2 in front of page 1 using its grip handle
+    const firstBox = await cards.nth(0).boundingBox();
+    const secondBox = await cards.nth(1).boundingBox();
+    const secondGrip = cards.nth(1).getByRole("button", { name: "拖动第 2 页" });
+    const gripBox = await secondGrip.boundingBox();
+    if (!firstBox || !secondBox || !gripBox) throw new Error("missing card geometry");
+    await page.mouse.move(gripBox.x + gripBox.width / 2, gripBox.y + gripBox.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(gripBox.x + gripBox.width / 2 - 20, gripBox.y + gripBox.height / 2, { steps: 4 });
+    await page.mouse.move(firstBox.x + firstBox.width / 2, firstBox.y + firstBox.height / 2, { steps: 12 });
+    await page.mouse.up();
+    await expect(cards.first()).toHaveAttribute("data-source-page", "2");
+    await expect(cards.nth(1)).toHaveAttribute("data-source-page", "1");
+
+    // duplicate the rotated page (now second) and delete nothing
+    await page.getByRole("button", { name: "复制此页" }).nth(1).click();
+    await expect(page.getByText("1 个来源 · 3 页输出")).toBeVisible();
+
+    await page.getByRole("button", { name: "导出整理后的 PDF" }).click();
+    const article = await waitForFirstJobDone(page);
+    await expect(article).toContainText("已重新整理为 3 页");
+    const { filePath } = await downloadFirstJob(page, "single");
+    const bytes = new Uint8Array(readFileSync(filePath));
+    const doc = await PDFDocument.load(bytes);
+    expect(doc.getPageCount()).toBe(3);
+    expect(doc.getPage(0).getRotation().angle).toBe(0);
+    expect(doc.getPage(1).getRotation().angle).toBe(90);
+    expect(doc.getPage(2).getRotation().angle).toBe(90);
+    const { pdfText } = await import("../unit/helpers");
+    const texts = await pdfText(bytes);
+    expect(texts[0]).toContain("Simple A — Page 2");
+    expect(texts[1]).toContain("Simple A — Page 1");
+    expect(texts[2]).toContain("Simple A — Page 1");
+
+    // destructive reset asks for confirmation and can be cancelled
+    await page.getByRole("button", { name: "重新选择", exact: true }).click();
+    await expect(page.getByText("放弃当前整理？")).toBeVisible();
+    await page.getByRole("button", { name: "取消" }).click();
+    await expect(page.getByTestId("plan-card")).toHaveCount(3);
+    await page.getByRole("button", { name: "重新选择", exact: true }).click();
+    await page.getByRole("button", { name: "放弃并重新选择" }).click();
+    await expect(page.locator(".dropzone")).toBeVisible();
+  });
+
+  test("编辑文本：对象级移除原文字并重写（含中文）", async ({ page }) => {
+    await openTool(page, "edit-text");
+    await uploadFiles(page, ["text-edit.pdf"]);
+    const lineButtons = page.locator('button[title^="点击编辑："]');
+    await expect(lineButtons.first()).toBeVisible({ timeout: 30_000 });
+    await expect(lineButtons).toHaveCount(6);
+
+    await page.locator('button[title*="Invoice Number: INV-2026-001"]').click();
+    await expect(page.getByText("编辑第 1 页文字")).toBeVisible();
+    const textarea = page.locator("textarea");
+    await expect(textarea).toHaveValue("Invoice Number: INV-2026-001");
+    // merely selecting a line should not count as an edit yet
+    await expect(page.getByText("还没有修改。点击页面文字即可添加第一项。")).toBeVisible();
+    await textarea.fill("Invoice Number: INV-2027-999");
+    await page.getByRole("button", { name: /完成/ }).click();
+
+    await page.locator('button[title*="客户：墨方科技有限公司"]').click();
+    await expect(page.getByText("编辑第 1 页文字")).toBeVisible();
+    await expect(textarea).toHaveValue("客户：墨方科技有限公司");
+    await textarea.fill("客户：墨方新科技有限公司");
+    await page.getByRole("button", { name: /完成/ }).click();
+
+    await expect(page.getByText("修改列表")).toBeVisible();
+    await expect(page.getByText("2 项", { exact: true })).toBeVisible();
+    await page.getByRole("button", { name: /生成修改后的 PDF（2 项）/ }).click();
+    const article = await waitForFirstJobDone(page);
+    await expect(article).toContainText("已应用 2 项文字修改");
+    await expect(article).toContainText("对象级重写");
+    await expect(article).toContainText("移除原子算子");
+    const { filePath, suggestedName } = await downloadFirstJob(page, "single");
+    expect(suggestedName).toBe("text-edit-已编辑.pdf");
+    const bytes = new Uint8Array(readFileSync(filePath));
+    const { pdfText } = await import("../unit/helpers");
+    const texts = await pdfText(bytes);
+    expect(texts[0]).toContain("Invoice Number: INV-2027-999");
+    expect(texts[0]).not.toContain("INV-2026-001");
+    expect(texts[0]).toContain("客户：墨方新科技有限公司");
+    expect(texts[0]).not.toContain("墨方科技有限公司");
+    // untouched line remains
+    expect(texts[0]).toContain("Total Due: $1,280.50");
+  });
+
+  test("填写与签名：填写表单、手写签名、放置文字并压平", async ({ page }) => {
+    await openTool(page, "fill-sign");
+    await uploadFiles(page, ["form.pdf"]);
+    await expect(page.getByText("7 FIELDS")).toBeVisible({ timeout: 30_000 });
+
+    await page.locator("#field-input-full_name").fill("张三");
+    await page.locator("#field-input-email").fill("zhang@example.com");
+    await page.locator("#field-input-company").fill("Mofang Labs");
+    await page.locator("#field-input-notes").fill("Please process this agreement quickly.");
+    await page.locator("#field-input-agree").check();
+    await page.locator("#field-input-plan").selectOption("Pro");
+    await page.locator("#field-input-payment").selectOption("card");
+
+    // draw a signature
+    await page.getByRole("button", { name: "手写 / 选择签名" }).click();
+    const canvas = page.locator("canvas");
+    await expect(canvas).toBeVisible();
+    const box = await canvas.boundingBox();
+    if (!box) throw new Error("signature canvas not visible");
+    await page.mouse.move(box.x + box.width * 0.25, box.y + box.height * 0.55);
+    await page.mouse.down();
+    await page.mouse.move(box.x + box.width * 0.38, box.y + box.height * 0.3, { steps: 6 });
+    await page.mouse.move(box.x + box.width * 0.5, box.y + box.height * 0.68, { steps: 6 });
+    await page.mouse.move(box.x + box.width * 0.66, box.y + box.height * 0.36, { steps: 6 });
+    await page.mouse.up();
+    await page.getByRole("button", { name: /使用此签名/ }).click();
+    await expect(page.getByText("点击页面上的位置放置签名")).toBeVisible();
+
+    const fillPage = page.getByTestId("fill-page");
+    const pageBox = await fillPage.boundingBox();
+    if (!pageBox) throw new Error("pdf page not visible");
+    await page.mouse.click(pageBox.x + pageBox.width * 0.72, pageBox.y + 430);
+    await expect(page.getByText("已放置（1）")).toBeVisible();
+
+    await page.getByRole("button", { name: /放置文字到页面/ }).click();
+    await expect(page.getByText(/点击页面上的位置放置文字/)).toBeVisible();
+    const pageBox2 = await fillPage.boundingBox();
+    if (!pageBox2) throw new Error("pdf page no longer visible");
+    await page.mouse.click(pageBox2.x + pageBox2.width * 0.5, pageBox2.y + 620);
+    await expect(page.getByText("已放置（2）")).toBeVisible();
+    await expect(page.getByText(/已选中：文字/)).toBeVisible();
+
+    await page.getByRole("button", { name: /生成 PDF（7 字段 · 2 签章）/ }).click();
+    const article = await waitForFirstJobDone(page);
+    await expect(article).toContainText("已填写 7 个字段并放置 2 项签名/文字");
+    const { filePath, suggestedName } = await downloadFirstJob(page, "single");
+    expect(suggestedName).toBe("form-已填写.pdf");
+    const outBytes = new Uint8Array(readFileSync(filePath));
+    const doc = await PDFDocument.load(outBytes);
+    expect(doc.getPageCount()).toBe(1);
+    expect(doc.getForm().getFields()).toHaveLength(0);
+    expect(statSync(filePath).size).toBeGreaterThan(statSync(new URL("../fixtures/form.pdf", import.meta.url)).size);
+    const { pdfText } = await import("../unit/helpers");
+    const texts = (await pdfText(outBytes)).join("\n");
+    // flattened appearance text should be present on the page
+    expect(texts).toContain("zhang@example.com");
+    expect(texts).toContain("张三");
+  });
+
+  test("编辑文本：草稿取消、清空撤销与重置确认", async ({ page }) => {
+    await openTool(page, "edit-text");
+    await uploadFiles(page, ["text-edit.pdf"]);
+    const lineButtons = page.locator('button[title^="点击编辑："]');
+    await expect(lineButtons.first()).toBeVisible({ timeout: 30_000 });
+
+    // selecting without editing keeps the edit list empty and can be cancelled
+    await page.locator('button[title*="Payment due within 30 days"]').click();
+    const textarea = page.locator("textarea");
+    await expect(textarea).toHaveValue("Payment due within 30 days.");
+    await expect(page.getByText("还没有修改。点击页面文字即可添加第一项。")).toBeVisible();
+    await page.getByRole("button", { name: "取消", exact: true }).click();
+    await expect(page.getByText("选择要修改的文字")).toBeVisible();
+
+    // materialize one edit
+    await page.locator('button[title*="Invoice Number: INV-2026-001"]').click();
+    await textarea.fill("Invoice Number: INV-2027-001");
+    await page.getByRole("button", { name: /完成/ }).click();
+    await expect(page.getByText("1 项", { exact: true })).toBeVisible();
+
+    // clear all → undo restores the edit
+    await page.getByRole("button", { name: "清空全部修改" }).click();
+    await expect(page.getByText("还没有修改。点击页面文字即可添加第一项。")).toBeVisible();
+    await page.getByRole("button", { name: "撤销" }).click();
+    await expect(page.getByText("1 项", { exact: true })).toBeVisible();
+    await expect(
+      page.locator(".panel", { hasText: "修改列表" }).getByText("Invoice Number: INV-2027-001"),
+    ).toBeVisible();
+
+    // reset asks for confirmation; cancel keeps work, confirm clears it
+    await page.getByRole("button", { name: "重新选择", exact: true }).click();
+    await expect(page.getByText("放弃当前修改？")).toBeVisible();
+    await page.getByRole("button", { name: "取消" }).click();
+    await expect(page.getByText("1 项", { exact: true })).toBeVisible();
+    await page.getByRole("button", { name: "重新选择", exact: true }).click();
+    await page.getByRole("button", { name: "放弃并重新选择" }).click();
+    await expect(page.locator(".dropzone")).toBeVisible();
+  });
+});

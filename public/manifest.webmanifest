@@ -1,0 +1,16 @@
+{
+  "name": "墨方 PDF — 本地 PDF 工作台",
+  "short_name": "墨方 PDF",
+  "description": "运行在浏览器里的本地 PDF 工作台，文件全程留在本机。",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#f5f1e8",
+  "theme_color": "#1a1815",
+  "lang": "zh-CN",
+  "icons": [
+    { "src": "/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "/icon.svg", "sizes": "any", "type": "image/svg+xml" }
+  ]
+}

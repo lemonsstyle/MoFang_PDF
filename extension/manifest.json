@@ -1,0 +1,28 @@
+{
+  "manifest_version": 3,
+  "name": "墨方 PDF — 本地 PDF 工作台",
+  "short_name": "墨方 PDF",
+  "version": "1.0.0",
+  "description": "在浏览器本地处理 PDF：整理、转换、压缩、OCR、改字与签名。文件不上传，安装后即可离线使用。",
+  "icons": {
+    "16": "icons/icon-16.png",
+    "32": "icons/icon-32.png",
+    "48": "icons/icon-48.png",
+    "128": "icons/icon-128.png"
+  },
+  "action": {
+    "default_title": "打开墨方 PDF",
+    "default_icon": {
+      "16": "icons/icon-16.png",
+      "32": "icons/icon-32.png",
+      "48": "icons/icon-48.png",
+      "128": "icons/icon-128.png"
+    }
+  },
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_security_policy": {
+    "extension_pages": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; object-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' blob: data:; worker-src 'self'"
+  }
+}

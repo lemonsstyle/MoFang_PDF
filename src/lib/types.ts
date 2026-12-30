@@ -1,0 +1,123 @@
+export type ToolCategory = "organize" | "convert" | "enhance" | "edit";
+
+export type ToolId =
+  | "merge"
+  | "split"
+  | "organize"
+  | "pdf-to-images"
+  | "images-to-pdf"
+  | "pdf-to-txt"
+  | "pdf-to-docx"
+  | "pdf-to-xlsx"
+  | "ocr"
+  | "compress"
+  | "watermark"
+  | "page-numbers"
+  | "metadata"
+  | "edit-text"
+  | "fill-sign";
+
+export type JobStatus = "queued" | "running" | "done" | "error" | "cancelled";
+
+export interface OutputFile {
+  name: string;
+  blob: Blob;
+  mime: string;
+  size: number;
+  pages?: number;
+  previewUrl?: string;
+  note?: string;
+}
+
+export interface ReportStat {
+  label: string;
+  value: string;
+}
+
+export interface ReportNote {
+  kind: "info" | "warn" | "success" | "error";
+  text: string;
+}
+
+export interface JobReport {
+  summary?: string;
+  stats?: ReportStat[];
+  notes?: ReportNote[];
+  data?: Record<string, unknown>;
+}
+
+export interface Job {
+  id: string;
+  toolId: ToolId;
+  title: string;
+  inputNames: string[];
+  inputSize: number;
+  status: JobStatus;
+  progress: number;
+  stage: string;
+  createdAt: number;
+  startedAt?: number;
+  finishedAt?: number;
+  outputs: OutputFile[];
+  report?: JobReport;
+  error?: string;
+  errorDetail?: string;
+  fromHistory?: boolean;
+}
+
+export interface JobContext {
+  signal: AbortSignal;
+  /** Report progress in [0, 1] with an optional human-readable stage. */
+  progress: (value: number, stage?: string) => void;
+}
+
+export interface ToolRunInput {
+  files: File[];
+  config: Record<string, unknown>;
+  ctx: JobContext;
+}
+
+export interface ToolRunResult {
+  outputs: OutputFile[];
+  report?: JobReport;
+  title?: string;
+}
+
+export interface TextFontStyle {
+  fontFamily?: string;
+  ascent?: number;
+  descent?: number;
+  vertical?: boolean;
+}
+
+export interface PageTextItem {
+  str: string;
+  /** Left edge in viewport coordinates (origin top-left, scale 1, y down). */
+  x: number;
+  /** Baseline y in viewport coordinates (origin top-left, y down). */
+  y: number;
+  width: number;
+  height: number;
+  fontSize: number;
+  fontName: string;
+}
+
+export interface PageTextData {
+  pageNumber: number;
+  /** Visible width/height in points after page rotation. */
+  width: number;
+  height: number;
+  /** Clockwise page rotation: 0 | 90 | 180 | 270 */
+  rotation: number;
+  items: PageTextItem[];
+  styles: Record<string, TextFontStyle>;
+  /** PDF.js viewport transform at scale 1. */
+  viewportTransform: [number, number, number, number, number, number];
+}
+
+export interface TextBounds {
+  x0: number;
+  y0: number;
+  x1: number;
+  y1: number;
+}

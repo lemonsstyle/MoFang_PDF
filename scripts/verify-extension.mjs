@@ -1,0 +1,191 @@
+#!/usr/bin/env node
+/**
+ * End-to-end verification of the packaged browser extension (extension/dist).
+ * Loads the unpacked extension in Chromium, opens the extension workbench and
+ * exercises PDF→PNG, local OCR, PDF→DOCX and text editing under the extension CSP.
+ *
+ * On headless Linux with no DISPLAY, re-execs itself under xvfb-run automatically.
+ */
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync, mkdirSync, existsSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { chromium } from "@playwright/test";
+import { unzipSync, strFromU8 } from "fflate";
+
+const __filename = fileURLToPath(import.meta.url);
+const ROOT = path.resolve(path.dirname(__filename), "..");
+const EXT = path.join(ROOT, "extension/dist");
+
+if (!process.env.DISPLAY && process.platform === "linux" && !process.env.MOFANG_XVFB_CHILD) {
+  const check = spawnSync("which", ["xvfb-run"]);
+  if (check.status === 0) {
+    const res = spawnSync(
+      "xvfb-run",
+      ["-a", "-s", "-screen 0 1440x1000x24", process.execPath, __filename],
+      { stdio: "inherit", env: { ...process.env, MOFANG_XVFB_CHILD: "1" } },
+    );
+    process.exit(res.status ?? 1);
+  }
+  console.error("No DISPLAY and xvfb-run is not installed. Install xvfb or run on a desktop session.");
+  process.exit(1);
+}
+
+if (!existsSync(path.join(EXT, "manifest.json"))) {
+  console.error("extension/dist is missing. Run `pnpm run build:extension` first.");
+  process.exit(1);
+}
+
+const manifest = JSON.parse(readFileSync(path.join(EXT, "manifest.json"), "utf8"));
+const assert = (cond, message) => {
+  if (!cond) throw new Error(`ASSERT FAILED: ${message}`);
+};
+
+const FIXTURES = path.join(ROOT, "tests/fixtures");
+const fixture = (name) => path.join(FIXTURES, name);
+const ARTIFACTS = path.join(ROOT, "tests/artifacts");
+mkdirSync(ARTIFACTS, { recursive: true });
+
+async function waitForJob(page, timeout = 120_000) {
+  const article = page.locator("article").first();
+  await article.waitFor({ timeout });
+  const download = article.getByRole("button", { name: /下载结果|下载全部/ }).first();
+  await download.waitFor({ timeout });
+  return article;
+}
+
+async function downloadJob(page, name) {
+  const article = page.locator("article").first();
+  const [dl] = await Promise.all([
+    page.waitForEvent("download"),
+    article.getByRole("button", { name: /下载结果|下载全部/ }).first().click(),
+  ]);
+  const filePath = path.join(ARTIFACTS, `ext-${Date.now()}-${name}`);
+  await dl.saveAs(filePath);
+  return filePath;
+}
+
+async function main() {
+  assert(manifest.manifest_version === 3, "manifest_version 3");
+  assert(!manifest.permissions || manifest.permissions.length === 0, "no extra permissions requested");
+  assert(!manifest.host_permissions, "no host permissions requested");
+
+  const userDataDir = mkdtempSync(path.join(os.tmpdir(), "mofang-ext-"));
+  const context = await chromium.launchPersistentContext(userDataDir, {
+    headless: false,
+    acceptDownloads: true,
+    viewport: { width: 1440, height: 960 },
+    ignoreDefaultArgs: ["--disable-extensions"],
+    args: [`--disable-extensions-except=${EXT}`, `--load-extension=${EXT}`, "--no-sandbox"],
+  });
+
+  const errors = [];
+  try {
+    let sw = context.serviceWorkers()[0];
+    if (!sw) sw = await context.waitForEvent("serviceworker", { timeout: 15_000 });
+    const extId = new URL(sw.url()).host;
+    console.log(`extension loaded: ${extId} (version ${manifest.version})`);
+
+    const page = await context.newPage();
+    page.on("pageerror", (e) => errors.push(`PAGEERROR ${e.message}`));
+    page.on("console", (m) => {
+      if (m.type() === "error") errors.push(`CONSOLE ${m.text()}`);
+    });
+    const base = `chrome-extension://${extId}/index.html`;
+
+    // 1. Home page + built-in offline status
+    await page.goto(base, { waitUntil: "domcontentloaded" });
+    await page.locator("h1").waitFor({ timeout: 30_000 });
+    assert((await page.locator("h1").innerText()).includes("留在本机"), "home headline renders");
+    const headerText = await page.locator("header").innerText();
+    assert(headerText.includes("离线就绪"), "header shows offline ready");
+    assert((await page.locator("aside").first().innerText()).includes("资源随扩展内置"), "sidebar shows built-in resources");
+    // No web offline Service Worker (sw.js) registered inside extension mode.
+    assert(!existsSync(path.join(EXT, "sw.js")), "no web sw.js in extension package");
+    const swUrls = await page.evaluate(async () =>
+      "serviceWorker" in navigator
+        ? (await navigator.serviceWorker.getRegistrations()).map(
+            (r) => (r.active || r.installing || r.waiting)?.scriptURL || "",
+          )
+        : [],
+    );
+    assert(!swUrls.some((u) => u.endsWith("/sw.js")), "web sw.js is not registered in extension");
+
+    // 2. Hash-route navigation + PDF → PNG
+    await page.goto(`${base}#/tool/pdf-to-images`);
+    await page.locator("h1").filter({ hasText: "PDF 转图片" }).waitFor({ timeout: 20_000 });
+    await page.locator('.dropzone input[type="file"]').first().setInputFiles(fixture("simple-a.pdf"));
+    await page.getByRole("button", { name: "渲染为图片" }).click();
+    await waitForJob(page);
+    const pngZip = await downloadJob(page, "simple-a-png.zip");
+    const pngFiles = unzipSync(new Uint8Array(readFileSync(pngZip)));
+    const pngNames = Object.keys(pngFiles).sort();
+    assert(pngNames.join(",") === "simple-a-p1.png,simple-a-p2.png", "PNG zip contains two pages");
+    assert(pngFiles["simple-a-p1.png"][0] === 0x89 && pngFiles["simple-a-p1.png"][1] === 0x50, "PNG signature valid");
+    console.log("✓ PDF → PNG works in extension");
+
+    // 3. Local OCR (Tesseract worker + WASM + language data) under extension CSP
+    await page.goto(`${base}#/tool/ocr`);
+    await page.locator("h1").filter({ hasText: "OCR 识别" }).waitFor({ timeout: 20_000 });
+    await page.locator('.dropzone input[type="file"]').first().setInputFiles(fixture("scanned-en.pdf"));
+    await page.getByRole("tab", { name: "英文" }).click();
+    await page.getByRole("button", { name: "开始 OCR 识别" }).click();
+    await waitForJob(page, 140_000);
+    const txtPath = await downloadJob(page, "ocr.txt");
+    const ocrText = readFileSync(txtPath, "utf8").toUpperCase();
+    assert(ocrText.includes("INVOICE") && ocrText.includes("PAID IN FULL"), "OCR text includes invoice keywords");
+    console.log("✓ local OCR works in extension");
+
+    // 4. PDF → DOCX (DecompressionStream / WebCrypto path)
+    await page.goto(`${base}#/tool/pdf-to-docx`);
+    await page.locator("h1").filter({ hasText: "PDF 转 Word" }).waitFor({ timeout: 20_000 });
+    await page.locator('.dropzone input[type="file"]').first().setInputFiles(fixture("report-en.pdf"));
+    await page.getByRole("button", { name: "转换为 Word 文档" }).click();
+    await waitForJob(page);
+    const docxPath = await downloadJob(page, "report.docx");
+    const docxFiles = unzipSync(new Uint8Array(readFileSync(docxPath)));
+    const xml = strFromU8(docxFiles["word/document.xml"]);
+    assert(xml.includes("Quarterly Operations Report") && xml.includes("<w:tbl"), "DOCX contains report text and table");
+    console.log("✓ PDF → Word works in extension");
+
+    // 5. Text editing (PDF.js worker + content-stream rewrite + embedded CJK font fetch)
+    await page.goto(`${base}#/tool/edit-text`);
+    await page.locator("h1").filter({ hasText: "编辑文本" }).waitFor({ timeout: 20_000 });
+    await page.locator('.dropzone input[type="file"]').first().setInputFiles(fixture("text-edit.pdf"));
+    const lineButtons = page.locator('button[title^="点击编辑："]');
+    await lineButtons.first().waitFor({ timeout: 30_000 });
+    await page.locator('button[title*="Invoice Number: INV-2026-001"]').click();
+    const textarea = page.locator("textarea");
+    await textarea.waitFor();
+    await textarea.fill("Invoice Number: EXT-2027-001");
+    await page.getByRole("button", { name: /完成/ }).click();
+    await page.getByRole("button", { name: /生成修改后的 PDF（1 项）/ }).click();
+    await waitForJob(page);
+    const editedPdf = await downloadJob(page, "edited.pdf");
+    const pdfBytes = readFileSync(editedPdf);
+    assert(pdfBytes.subarray(0, 5).toString() === "%PDF-", "edited output is a PDF");
+    console.log("✓ text editing works in extension");
+
+    await page.goto(base);
+    await page.locator("h1").waitFor({ timeout: 20_000 });
+    await page.screenshot({ path: path.join(ROOT, "docs/screenshots/extension-home.png") });
+
+    const filteredErrors = errors.filter(
+      (e) => !e.includes("Failed to load resource: net::ERR_FILE_NOT_FOUND") && !e.includes("favicon"),
+    );
+    if (filteredErrors.length > 0) {
+      console.error("Console/page errors:\n" + filteredErrors.join("\n"));
+      throw new Error(`extension produced ${filteredErrors.length} console errors`);
+    }
+    console.log("✓ extension verified: no page errors / CSP violations");
+  } finally {
+    await context.close();
+    rmSync(userDataDir, { recursive: true, force: true });
+  }
+}
+
+main().catch((error) => {
+  console.error(error);
+  process.exit(1);
+});
