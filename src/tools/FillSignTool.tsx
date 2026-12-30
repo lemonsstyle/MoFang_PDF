@@ -19,11 +19,10 @@ import {
 } from "lucide-react";
 import { ConfirmDialog } from "../components/ConfirmDialog";
 import { Dropzone } from "../components/Dropzone";
-import { JobResults } from "../components/JobResults";
 import { PageThumb, SessionPageImage, usePdfSession } from "../components/PdfPreview";
 import { SignatureModal, type SignatureAsset } from "../components/SignatureModal";
 import { ToolLayout } from "../components/ToolLayout";
-import { ColorField, NumberInput, cn } from "../components/ui";
+import { ColorField, NumberInput, Segmented, cn } from "../components/ui";
 import { convertCall } from "../lib/backends";
 import { rgbUnit } from "../lib/colorSample";
 import { isPdfFile } from "../lib/fileKinds";
@@ -34,6 +33,7 @@ import { FONT_LABELS } from "../engine/fonts";
 import type { TextBounds } from "../lib/types";
 import { submitTool } from "../store/jobs";
 import { usePendingStore } from "../store/pending";
+import { useUiStore } from "../store/ui";
 import { toast } from "../store/toasts";
 import { TOOL_BY_ID, type ToolDef } from "./registry";
 
@@ -126,7 +126,8 @@ function FillSignStudio({ tool }: { tool: ToolDef }) {
   const [activeField, setActiveField] = useState<string | null>(null);
   const [currentPage, setCurrentPage] = useState(0);
   const [zoom, setZoom] = useState(1);
-  const [viewerWidth, setViewerWidth] = useState(720);
+  const [viewerSize, setViewerSize] = useState({ width: 720, height: 520 });
+  const [activeTab, setActiveTab] = useState<"form" | "sign">("form");
   const [sigOpen, setSigOpen] = useState(false);
   const [placing, setPlacing] = useState<Placing | null>(null);
   const [textValue, setTextValue] = useState(() => new Date().toISOString().slice(0, 10));
@@ -209,6 +210,7 @@ function FillSignStudio({ tool }: { tool: ToolDef }) {
         initialValuesRef.current = initial;
         setInspection(info);
         setFieldValues(initial);
+        setActiveTab(info.fields.length > 0 ? "form" : "sign");
       } catch (err) {
         setError(err instanceof Error ? err.message : "无法解析表单字段");
       } finally {
@@ -234,7 +236,8 @@ function FillSignStudio({ tool }: { tool: ToolDef }) {
   useEffect(() => {
     const el = viewerRef.current;
     if (!el) return;
-    const update = () => setViewerWidth(el.clientWidth || 720);
+    const update = () =>
+      setViewerSize({ width: el.clientWidth || 720, height: el.clientHeight || 520 });
     update();
     const observer = new ResizeObserver(update);
     observer.observe(el);
@@ -260,7 +263,13 @@ function FillSignStudio({ tool }: { tool: ToolDef }) {
   }, [placing, selectedStampId, activeField, sigOpen]);
 
   const pageInfo = inspection?.pages[currentPage];
-  const baseWidth = Math.max(320, Math.min(viewerWidth - 28, 820));
+  const fitScale = pageInfo
+    ? Math.min(
+        Math.max(0.1, (viewerSize.width - 24) / pageInfo.width),
+        Math.max(0.1, (viewerSize.height - 24) / pageInfo.height),
+      )
+    : 1;
+  const baseWidth = pageInfo ? Math.max(160, pageInfo.width * fitScale) : 320;
   const displayWidth = Math.round(baseWidth * zoom);
   const scale = pageInfo ? displayWidth / pageInfo.width : 1;
   const pageHeightPx = pageInfo ? Math.round(pageInfo.height * scale) : 0;
@@ -424,6 +433,7 @@ function FillSignStudio({ tool }: { tool: ToolDef }) {
       },
       run: tool.run,
     });
+    useUiStore.getState().setJobsOpen(true);
   };
 
   const resetProject = () => {
@@ -467,11 +477,11 @@ function FillSignStudio({ tool }: { tool: ToolDef }) {
   const hasContent = uniqueFields.length > 0 || stamps.length > 0;
 
   return (
-    <div className="space-y-4">
-      <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_348px]">
+    <div className="flex min-h-0 flex-col gap-3 lg:h-full">
+      <div className="grid gap-4 lg:min-h-0 lg:flex-1 lg:grid-cols-[minmax(0,1fr)_336px]">
         {/* Viewer */}
-        <div className="panel min-w-0 overflow-hidden">
-          <div className="flex flex-wrap items-center gap-2 border-b border-line px-3 py-2.5">
+        <div className="panel flex min-w-0 flex-col overflow-hidden">
+          <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-line px-3 py-2">
             <span className="max-w-[180px] truncate text-[0.8rem] font-semibold text-ink" title={originalFile.name}>
               {originalFile.name}
             </span>
@@ -517,7 +527,7 @@ function FillSignStudio({ tool }: { tool: ToolDef }) {
             </div>
           ) : null}
 
-          <div ref={viewerRef} className="max-h-[calc(100vh-210px)] min-h-[360px] overflow-auto bg-paper2/70 p-4">
+          <div ref={viewerRef} className="min-h-[280px] max-h-[62vh] flex-1 overflow-auto p-3 lg:max-h-none" style={{ background: "var(--c-surface-2)" }}>
             {inspecting || !inspection || !pageInfo ? (
               <div className="flex flex-col items-center justify-center gap-2 py-24 text-[0.82rem] text-muted">
                 {fatalError ? (
@@ -547,7 +557,8 @@ function FillSignStudio({ tool }: { tool: ToolDef }) {
                     pageHeight={pageInfo.height}
                     width={displayWidth}
                     format="jpeg"
-                    quality={0.9}
+                    quality={0.95}
+                    sharp
                     className="!bg-panel"
                   />
                   <div
@@ -687,8 +698,8 @@ function FillSignStudio({ tool }: { tool: ToolDef }) {
             )}
           </div>
 
-          {inspection ? (
-            <div className="flex gap-2 overflow-x-auto border-t border-line bg-panel p-3">
+          {inspection && inspection.pages.length > 1 ? (
+            <div className="flex shrink-0 gap-2 overflow-x-auto border-t border-line bg-panel p-2">
               {inspection.pages.map((page, index) => {
                 const count = stamps.filter((s) => s.pageIndex === index).length;
                 return (
@@ -716,56 +727,47 @@ function FillSignStudio({ tool }: { tool: ToolDef }) {
         </div>
 
         {/* Right panel */}
-        <div className="space-y-4 lg:sticky lg:top-[68px] lg:max-h-[calc(100vh-88px)] lg:overflow-y-auto">
-          {uniqueFields.length > 0 ? (
-            <div className="panel p-4">
-              <div className="mb-3 flex items-center justify-between">
-                <div className="flex items-center gap-2">
-                  <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-accent/10 text-accent">
-                    <FileSignature className="h-3.5 w-3.5" />
-                  </span>
-                  <div className="flex items-baseline gap-2">
-                    <div className="text-[0.84rem] font-semibold text-ink">表单字段</div>
-                    <div className="text-[0.7rem] text-faint">{uniqueFields.length} 个字段</div>
-                  </div>
+        <div className="panel flex h-[420px] min-h-0 flex-col overflow-hidden lg:h-auto">
+          <div className="shrink-0 border-b border-line p-2.5">
+            <Segmented
+              block
+              ariaLabel="填写面板"
+              value={activeTab}
+              onChange={setActiveTab}
+              options={[
+                { value: "form", label: `表单 ${uniqueFields.length}` },
+                { value: "sign", label: `签章${stamps.length ? ` ${stamps.length}` : ""}` },
+              ]}
+            />
+          </div>
+          {activeTab === "form" ? (
+            <div className="min-h-0 flex-1 space-y-3 overflow-y-auto p-3.5">
+              {uniqueFields.length > 0 ? (
+                <>
+                  <div className="text-[0.7rem] text-faint">{uniqueFields.length} 个字段</div>
+                  {uniqueFields.map((field) => (
+                    <FieldInput
+                      key={field.name}
+                      field={field}
+                      value={fieldValues[field.name]}
+                      active={activeField === field.name}
+                      onFocus={() => {
+                        setActiveField(field.name);
+                        setSelectedStampId(null);
+                        if (field.pageIndex !== currentPage) setCurrentPage(field.pageIndex);
+                      }}
+                      onChange={(value) => setFieldValues((prev) => ({ ...prev, [field.name]: value }))}
+                    />
+                  ))}
+                </>
+              ) : (
+                <div className="text-[0.76rem] leading-relaxed text-muted">
+                  这份 PDF 没有可填写的表单字段，可在「签章」中放置签名、日期或文字。
                 </div>
-              </div>
-              <div className="max-h-[300px] space-y-3 overflow-y-auto pr-0.5">
-                {uniqueFields.map((field) => (
-                  <FieldInput
-                    key={field.name}
-                    field={field}
-                    value={fieldValues[field.name]}
-                    active={activeField === field.name}
-                    onFocus={() => {
-                      setActiveField(field.name);
-                      setSelectedStampId(null);
-                      if (field.pageIndex !== currentPage) setCurrentPage(field.pageIndex);
-                    }}
-                    onChange={(value) => setFieldValues((prev) => ({ ...prev, [field.name]: value }))}
-                  />
-                ))}
-              </div>
+              )}
             </div>
           ) : (
-            <div className="panel p-4">
-              <div className="flex items-start gap-2.5 text-[0.76rem] leading-relaxed text-muted">
-                <span className="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-paper2 text-accent">
-                  <FileSignature className="h-3.5 w-3.5" />
-                </span>
-                <span>这份 PDF 没有可填写的表单字段，仍可在页面上放置签名、日期或文字。</span>
-              </div>
-            </div>
-          )}
-
-          <div className="panel p-4 space-y-3.5">
-            <div className="flex items-center gap-2">
-              <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-accent/10 text-accent">
-                <PenLine className="h-3.5 w-3.5" />
-              </span>
-              <div className="text-[0.84rem] font-semibold text-ink">签名与文字</div>
-            </div>
-
+            <div className="min-h-0 flex-1 space-y-3.5 overflow-y-auto p-3.5">
             <div>
               <div className="field-label"><span>签名</span></div>
               <button type="button" className="btn btn-primary btn-sm btn-block" onClick={() => setSigOpen(true)}>
@@ -931,12 +933,14 @@ function FillSignStudio({ tool }: { tool: ToolDef }) {
                 </div>
               </div>
             ) : null}
-          </div>
+
+            </div>
+          )}
         </div>
       </div>
 
       {/* Export bar */}
-      <div className="panel sticky bottom-4 z-20 flex flex-wrap items-center gap-3 px-4 py-3">
+      <div className="panel flex shrink-0 flex-wrap items-center gap-3 px-3 py-2">
         <label className="flex min-w-[170px] flex-1 items-center gap-2">
           <span className="shrink-0 text-[0.72rem] text-muted">输出文件名</span>
           <input className="input !py-1.5" value={outName} onChange={(e) => setOutName(e.target.value)} placeholder="{name}-已填写" />
@@ -955,8 +959,6 @@ function FillSignStudio({ tool }: { tool: ToolDef }) {
           {hasContent ? `生成 PDF（${uniqueFields.length} 字段 · ${stamps.length} 签章）` : "填写或放置签名后可导出"}
         </button>
       </div>
-
-      <JobResults toolId="fill-sign" limit={2} />
 
       <SignatureModal
         open={sigOpen}

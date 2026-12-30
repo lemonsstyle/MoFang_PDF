@@ -17,20 +17,21 @@ export function ToolLayout({
 }) {
   const Icon = tool.icon;
   return (
-    <div className="animate-fade-in">
+    <div className="animate-fade-in flex flex-col lg:h-full lg:min-h-0">
       <PageHeader
+        className="mb-4 shrink-0"
         title={tool.name}
         description={tool.description}
         icon={<Icon className="h-4 w-4" />}
       />
       {wide ? (
-        <div className="min-w-0">{children}</div>
+        <div className="flex min-h-0 w-full flex-1 flex-col">{children}</div>
       ) : (
-        <div className="grid grid-cols-1 items-start gap-5 lg:grid-cols-[288px_minmax(0,1fr)]">
-          <aside className="lg:sticky lg:top-[68px]">
+        <div className="grid min-h-0 flex-1 grid-cols-1 gap-5 lg:grid-cols-[280px_minmax(0,1fr)]">
+          <aside className="min-w-0 lg:min-h-0 lg:overflow-y-auto lg:pr-0.5">
             {panel ? <div className="panel space-y-4 p-4">{panel}</div> : null}
           </aside>
-          <div className="min-w-0 space-y-4">{children}</div>
+          <div className="min-w-0 space-y-4 lg:min-h-0 lg:overflow-y-auto lg:pr-1">{children}</div>
         </div>
       )}
     </div>

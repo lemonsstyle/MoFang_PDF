@@ -10,7 +10,7 @@ import {
   decodePDFRawStream,
   type PDFPage,
 } from "pdf-lib";
-import type { TextBounds } from "../lib/types";
+import type { TextBounds, TextStyleInfo } from "../lib/types";
 
 /* ------------------------------------------------------------------ */
 /* Matrix math (row-vector PDF convention: p' = p × M)                 */
@@ -274,6 +274,9 @@ interface FontInfo {
   ascent: number; // in 1/1000 em
   descent: number;
   standard?: StandardFontEmbedder;
+  baseFont?: string;
+  flags?: number;
+  italicAngle?: number;
 }
 
 const STANDARD_NAMES: Record<string, string> = {
@@ -326,11 +329,16 @@ function loadFontInfo(doc: PDFDocument, fontDict: PDFDict | undefined): FontInfo
   const subtype = fontDict.get(PDFName.of("Subtype"))?.toString() ?? "";
   let ascent = 800;
   let descent = -250;
+  let flags = 0;
+  let italicAngle = 0;
+  const dictBaseFont = fontDict.get(PDFName.of("BaseFont"))?.toString()?.replace(/^\//, "") || "";
 
   const readDescriptor = (desc: PDFDict | undefined) => {
     if (!desc) return;
     ascent = readNumber(desc, "Ascent", ascent);
     descent = readNumber(desc, "Descent", descent);
+    flags = readNumber(desc, "Flags", flags);
+    italicAngle = readNumber(desc, "ItalicAngle", italicAngle);
   };
 
   if (subtype.includes("Type0")) {
@@ -372,6 +380,7 @@ function loadFontInfo(doc: PDFDocument, fontDict: PDFDict | undefined): FontInfo
         // treat as partial widths; default covers the rest
       }
     }
+    const cidBaseFont = cidFont.get(PDFName.of("BaseFont"))?.toString()?.replace(/^\//, "") || "";
     return {
       kind: "type0",
       known: widths.size > 0 || dw > 0,
@@ -379,6 +388,9 @@ function loadFontInfo(doc: PDFDocument, fontDict: PDFDict | undefined): FontInfo
       defaultWidth: dw,
       ascent,
       descent,
+      baseFont: cidBaseFont || dictBaseFont,
+      flags,
+      italicAngle,
     };
   }
 
@@ -389,7 +401,7 @@ function loadFontInfo(doc: PDFDocument, fontDict: PDFDict | undefined): FontInfo
   // Simple font: Type1 / TrueType / MMType1
   const descriptor = fontDict.lookupMaybe(PDFName.of("FontDescriptor"), PDFDict);
   readDescriptor(descriptor);
-  const baseFont = fontDict.get(PDFName.of("BaseFont"))?.toString()?.replace(/^\//, "") || "";
+  const baseFont = dictBaseFont;
   const firstChar = readNumber(fontDict, "FirstChar", 0);
   const widthsArray = fontDict.lookupMaybe(PDFName.of("Widths"), PDFArray);
   if (widthsArray && widthsArray.size() > 0) {
@@ -405,6 +417,9 @@ function loadFontInfo(doc: PDFDocument, fontDict: PDFDict | undefined): FontInfo
       defaultWidth: readNumber(descriptor, "MissingWidth", 0),
       ascent,
       descent,
+      baseFont,
+      flags,
+      italicAngle,
     };
   }
   const standard = getStandardEmbedder(baseFont);
@@ -417,6 +432,9 @@ function loadFontInfo(doc: PDFDocument, fontDict: PDFDict | undefined): FontInfo
       ascent: 718,
       descent: -207,
       standard,
+      baseFont,
+      flags,
+      italicAngle,
     };
   }
   return fallback;
@@ -528,6 +546,25 @@ export interface TextRemovalReport {
   removedOps: number;
   /** Per target: true when every overlapping text run was removed cleanly. */
   removed: boolean[];
+  /** Per target: original font metadata detected from the content stream (dry runs and removals). */
+  styles?: (TextStyleInfo | null)[];
+}
+
+function deriveTextStyle(font: FontInfo): TextStyleInfo {
+  const base = (font.baseFont || "").replace(/^[A-Z]{6}\+/, "");
+  const lower = base.toLowerCase();
+  const flags = font.flags || 0;
+  const bold =
+    /(^|[^a-z])(bold|black|heavy|semibold|demi|extrabold|ultrabold)/.test(lower) ||
+    /-(bold|black|heavy|semibold)$/i.test(base) ||
+    (flags & (1 << 18)) !== 0;
+  const italic =
+    /italic|oblique/.test(lower) || Math.abs(font.italicAngle || 0) > 1 || (flags & (1 << 6)) !== 0;
+  const sansHint =
+    /sans|hei|yahei|gothic|helvetica|arial|calibri|pingfang|hiragino|verdana|tahoma|dengxian|等线/.test(lower);
+  const serifHint = /serif|song|sun|ming|mincho|times|georgia|fangsong|kai|book|gungsuh|batang|宋|楷|仿宋/.test(lower);
+  const serif = (flags & 2) !== 0 ? true : sansHint ? false : serifHint ? true : false;
+  return { baseFont: base, flags, bold, italic, serif };
 }
 
 interface Edit {
@@ -554,10 +591,12 @@ export function removeTextInRegions(
   doc: PDFDocument,
   page: PDFPage,
   targets: TextBounds[],
+  options: { dryRun?: boolean } = {},
 ): TextRemovalReport {
   const removed = targets.map(() => false);
+  const styles: (TextStyleInfo | null)[] = targets.map(() => null);
   if (targets.length === 0) {
-    return { supported: true, removedOps: 0, removed };
+    return { supported: true, removedOps: 0, removed, styles };
   }
   const expandedTargets = targets.map((t) => expandBounds(t, 1.5));
   const blocked = targets.map(() => false);
@@ -572,10 +611,11 @@ export function removeTextInRegions(
       reason: "无法解码页面内容流",
       removedOps: 0,
       removed,
+      styles,
     };
   }
   if (contentBytes.length === 0) {
-    return { supported: true, removedOps: 0, removed };
+    return { supported: true, removedOps: 0, removed, styles };
   }
 
   const parser = new ContentParser(contentBytes);
@@ -689,6 +729,7 @@ export function removeTextInRegions(
         } else {
           removed[i] = true;
           matchedAny = true;
+          if (!styles[i]) styles[i] = deriveTextStyle(font);
         }
       }
     }
@@ -876,6 +917,7 @@ export function removeTextInRegions(
       reason: error instanceof Error ? error.message : "内容流解析失败",
       removedOps: 0,
       removed: targets.map(() => false),
+      styles,
     };
   }
 
@@ -885,12 +927,17 @@ export function removeTextInRegions(
       reason: unsupportedReason || "页面内容流包含不支持的结构",
       removedOps: 0,
       removed: targets.map(() => false),
+      styles,
     };
+  }
+
+  if (options.dryRun) {
+    return { supported: true, removedOps: 0, removed: targets.map(() => false), styles };
   }
 
   const finalRemoved = removed.map((ok, i) => ok && !blocked[i]);
   if (edits.length === 0) {
-    return { supported: true, removedOps: 0, removed: finalRemoved };
+    return { supported: true, removedOps: 0, removed: finalRemoved, styles };
   }
 
   // Apply edits from the end so offsets stay valid.
@@ -916,10 +963,11 @@ export function removeTextInRegions(
       reason: "无法写回页面内容流",
       removedOps: 0,
       removed: targets.map(() => false),
+      styles,
     };
   }
 
-  return { supported: true, removedOps, removed: finalRemoved };
+  return { supported: true, removedOps, removed: finalRemoved, styles };
 }
 
 /** Convert a point in PDF.js viewport (scale 1) coordinates to PDF user space. */

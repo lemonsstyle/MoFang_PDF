@@ -48,6 +48,9 @@ test.describe("交互工作室", () => {
     expect(texts[0]).toContain("Simple A — Page 2");
     expect(texts[1]).toContain("Simple A — Page 1");
     expect(texts[2]).toContain("Simple A — Page 1");
+    // close the auto-opened task drawer
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("heading", { name: "任务", exact: true })).toBeHidden();
 
     // destructive reset asks for confirmation and can be cancelled
     await page.getByRole("button", { name: "重新选择", exact: true }).click();
@@ -114,7 +117,8 @@ test.describe("交互工作室", () => {
     await page.locator("#field-input-plan").selectOption("Pro");
     await page.locator("#field-input-payment").selectOption("card");
 
-    // draw a signature
+    // switch to the sign tab and draw a signature
+    await page.getByRole("tab", { name: /签章/ }).click();
     await page.getByRole("button", { name: "手写 / 选择签名" }).click();
     const canvas = page.locator("canvas");
     await expect(canvas).toBeVisible();
@@ -132,14 +136,14 @@ test.describe("交互工作室", () => {
     const fillPage = page.getByTestId("fill-page");
     const pageBox = await fillPage.boundingBox();
     if (!pageBox) throw new Error("pdf page not visible");
-    await page.mouse.click(pageBox.x + pageBox.width * 0.72, pageBox.y + 430);
+    await page.mouse.click(pageBox.x + pageBox.width * 0.72, pageBox.y + pageBox.height * 0.7);
     await expect(page.getByText("已放置（1）")).toBeVisible();
 
     await page.getByRole("button", { name: /放置文字到页面/ }).click();
     await expect(page.getByText(/点击页面上的位置放置文字/)).toBeVisible();
     const pageBox2 = await fillPage.boundingBox();
     if (!pageBox2) throw new Error("pdf page no longer visible");
-    await page.mouse.click(pageBox2.x + pageBox2.width * 0.5, pageBox2.y + 620);
+    await page.mouse.click(pageBox2.x + pageBox2.width * 0.5, pageBox2.y + pageBox2.height * 0.84);
     await expect(page.getByText("已放置（2）")).toBeVisible();
     await expect(page.getByText(/已选中：文字/)).toBeVisible();
 

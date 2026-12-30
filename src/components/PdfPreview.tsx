@@ -94,6 +94,7 @@ export function SessionPageImage({
   imgStyle,
   alt,
   spinnerClassName,
+  sharp = false,
 }: {
   session: PdfiumSession | null;
   pageIndex: number;
@@ -108,6 +109,8 @@ export function SessionPageImage({
   imgStyle?: CSSProperties;
   alt?: string;
   spinnerClassName?: string;
+  /** Render at higher pixel density for crisp main-page previews. */
+  sharp?: boolean;
 }) {
   const [url, setUrl] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
@@ -119,7 +122,8 @@ export function SessionPageImage({
     const timer = window.setTimeout(async () => {
       setLoading(true);
       try {
-        const dpr = Math.min(2, typeof window !== "undefined" ? window.devicePixelRatio || 1 : 1);
+        const baseDpr = typeof window !== "undefined" ? window.devicePixelRatio || 1 : 1;
+        const dpr = sharp ? Math.min(3, Math.max(2, baseDpr)) : Math.min(2, baseDpr);
         const scale = Math.max(0.1, (width * dpr) / pageWidth);
         const rendered = await session.render(pageIndex, { scale, format, quality });
         if (cancelled || !rendered.blob) return;
@@ -137,7 +141,7 @@ export function SessionPageImage({
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [session, pageIndex, width, pageWidth, format, quality]);
+  }, [session, pageIndex, width, pageWidth, format, quality, sharp]);
 
   useEffect(() => {
     return () => {

@@ -31,7 +31,7 @@ export default function ToolPage() {
   const Component = tool.component;
 
   return (
-    <div className="mx-auto w-full max-w-[1280px] px-5 py-8 sm:px-8 lg:px-10">
+    <div className="mx-auto flex min-h-full w-full max-w-[1280px] flex-col px-5 py-4 sm:px-8 lg:h-full lg:min-h-0 lg:px-10">
       <Suspense fallback={<ToolSkeleton />}>
         <Component />
       </Suspense>

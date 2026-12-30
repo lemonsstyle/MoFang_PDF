@@ -5,6 +5,7 @@ import { hasNonLatin, loadFont, loadFonts } from "../engine/fonts";
 import type { TextEditFontKey } from "../engine/textEdit";
 import {
   getPageInfos,
+  loadPdf,
   mergePdfs,
   organizePdf,
   readMetadata,
@@ -20,6 +21,8 @@ import { assembleRasterPdf, imagesToPdf, type ImagesToPdfOptions, type ImageInpu
 import { compressImages, compressLossless } from "../engine/compress";
 import { buildXlsx, type XlsxSheet } from "../engine/xlsxWriter";
 import { applyTextEdits, type TextEditSpec } from "../engine/textEdit";
+import { removeTextInRegions, viewportRectToUserBounds } from "../engine/contentStream";
+import type { TextBounds, TextStyleInfo } from "../lib/types";
 import { applyFillAndSign, inspectForm, type FieldValue, type StampItem } from "../engine/forms";
 
 installWorkerNetMonitor("convert");
@@ -195,6 +198,44 @@ serveWorker({
 
   "xlsx.build": async (payload: { sheets: XlsxSheet[]; autoNumber?: boolean }) => {
     return { bytes: buildXlsx(payload.sheets, { autoNumber: payload.autoNumber ?? true }) };
+  },
+
+  "textEdit.inspectStyles": async (
+    payload: {
+      bytes: ArrayBuffer;
+      targets: {
+        pageNumber: number;
+        bounds: TextBounds;
+        viewportTransform: [number, number, number, number, number, number];
+      }[];
+    },
+    ctx,
+  ) => {
+    const doc = await loadPdf(u8(payload.bytes));
+    const styles: (TextStyleInfo | null)[] = payload.targets.map(() => null);
+    const byPage = new Map<number, number[]>();
+    payload.targets.forEach((target, index) => {
+      const list = byPage.get(target.pageNumber) ?? [];
+      list.push(index);
+      byPage.set(target.pageNumber, list);
+    });
+    for (const [pageNumber, indices] of byPage.entries()) {
+      await ctx.tick();
+      const page = doc.getPage(pageNumber);
+      if (!page) continue;
+      const bounds = indices.map((i) =>
+        viewportRectToUserBounds(payload.targets[i].viewportTransform, payload.targets[i].bounds),
+      );
+      try {
+        const report = removeTextInRegions(doc, page, bounds, { dryRun: true });
+        indices.forEach((targetIndex, k) => {
+          styles[targetIndex] = report.styles?.[k] ?? null;
+        });
+      } catch {
+        // style inspection is best-effort; UI falls back to PDF.js heuristics
+      }
+    }
+    return { styles };
   },
 
   "textEdit.apply": async (payload: {

@@ -60,7 +60,7 @@ export default function HomePage() {
   };
 
   return (
-    <div className="mx-auto flex min-h-[calc(100vh-52px)] w-full max-w-[1160px] flex-col px-5 py-6 sm:px-8 lg:px-10">
+    <div className="mx-auto flex min-h-full w-full max-w-[1120px] flex-col px-5 py-5 sm:px-8 lg:h-full lg:min-h-0 lg:px-10">
       <div>
         <h1 className="text-[1.5rem] font-semibold tracking-tight text-ink">工作台</h1>
         <p className="mt-1 text-[0.82rem] text-muted">选择文件开始，或直接使用下方工具。文件只在本机处理。</p>

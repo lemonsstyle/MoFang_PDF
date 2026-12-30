@@ -31,7 +31,6 @@ import {
 } from "lucide-react";
 import { ConfirmDialog } from "../components/ConfirmDialog";
 import { Dropzone } from "../components/Dropzone";
-import { JobResults } from "../components/JobResults";
 import { SessionPageImage, useMultiPdfSessions } from "../components/PdfPreview";
 import { ToolLayout } from "../components/ToolLayout";
 import { Spinner, cn } from "../components/ui";
@@ -39,6 +38,7 @@ import { PdfiumSession, convertCall, type PdfiumOpenResult } from "../lib/backen
 import { isPdfFile } from "../lib/fileKinds";
 import { formatBytes } from "../lib/format";
 import { submitTool } from "../store/jobs";
+import { useUiStore } from "../store/ui";
 import { usePendingStore } from "../store/pending";
 import { toast } from "../store/toasts";
 import { TOOL_BY_ID, type ToolDef } from "./registry";
@@ -285,6 +285,7 @@ function OrganizeStudio({ tool }: { tool: ToolDef }) {
       },
       run: tool.run,
     });
+    useUiStore.getState().setJobsOpen(true);
   };
 
   const modified =
@@ -330,8 +331,8 @@ function OrganizeStudio({ tool }: { tool: ToolDef }) {
   }
 
   return (
-    <div className="space-y-4">
-      <div className="panel flex flex-wrap items-center gap-x-4 gap-y-2 px-4 py-3">
+    <div className="flex min-h-0 flex-col gap-3 lg:h-full">
+      <div className="panel flex shrink-0 flex-wrap items-center gap-x-4 gap-y-2 px-4 py-2.5">
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-2">
             <span className="truncate text-[0.85rem] font-semibold text-ink">{primaryFile.name}</span>
@@ -376,6 +377,7 @@ function OrganizeStudio({ tool }: { tool: ToolDef }) {
         </button>
       </div>
 
+      <div className="min-h-0 flex-1 overflow-y-auto pr-0.5">
       {sessions.length !== sources.length ? (
         <div className="card flex items-center justify-center gap-2 py-16 text-[0.82rem] text-muted">
           <LoaderCircle className="h-4 w-4 animate-spin-slow" /> 正在打开 {sources.length} 份文档…
@@ -417,8 +419,9 @@ function OrganizeStudio({ tool }: { tool: ToolDef }) {
           </SortableContext>
         </DndContext>
       )}
+      </div>
 
-      <div className="panel sticky bottom-4 z-20 flex flex-wrap items-center gap-3 px-4 py-3">
+      <div className="panel flex shrink-0 flex-wrap items-center gap-3 px-3 py-2">
         <label className="flex min-w-[180px] flex-1 items-center gap-2">
           <span className="shrink-0 text-[0.72rem] text-muted">输出文件名</span>
           <input
@@ -433,8 +436,6 @@ function OrganizeStudio({ tool }: { tool: ToolDef }) {
           导出整理后的 PDF
         </button>
       </div>
-
-      <JobResults toolId="organize" limit={2} />
 
       <ConfirmDialog
         open={confirmReset}

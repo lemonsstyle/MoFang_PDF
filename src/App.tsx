@@ -3,7 +3,6 @@ import { Navigate, Route, Routes, useLocation } from "react-router-dom";
 import { CommandPalette } from "./components/CommandPalette";
 import { JobsDrawer } from "./components/Observers";
 import { PrivacyDrawer } from "./components/Observers";
-import { Sidebar } from "./components/Sidebar";
 import { Toaster } from "./components/Toaster";
 import { TopBar } from "./components/TopBar";
 import HomePage from "./pages/HomePage";
@@ -37,21 +36,22 @@ export default function App() {
   }, []);
 
   return (
-    <div className="min-h-screen">
+    <div className="flex h-screen flex-col overflow-hidden">
       <a href="#main-content" className="skip-link">
         跳到主要内容
       </a>
-      <Sidebar />
-      <div className="flex min-h-screen min-w-0 flex-col lg:ml-[228px]">
-        <TopBar />
-        <main id="main-content" tabIndex={-1} className="min-w-0 flex-1 outline-none">
-          <Routes>
-            <Route path="/" element={<HomePage />} />
-            <Route path="/tool/:slug" element={<ToolPage />} />
-            <Route path="*" element={<Navigate to="/" replace />} />
-          </Routes>
-        </main>
-      </div>
+      <TopBar />
+      <main
+        id="main-content"
+        tabIndex={-1}
+        className="min-h-0 flex-1 overflow-y-auto outline-none lg:overflow-hidden"
+      >
+        <Routes>
+          <Route path="/" element={<HomePage />} />
+          <Route path="/tool/:slug" element={<ToolPage />} />
+          <Route path="*" element={<Navigate to="/" replace />} />
+        </Routes>
+      </main>
       <JobsDrawer />
       <PrivacyDrawer />
       <CommandPalette />

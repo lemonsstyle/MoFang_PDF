@@ -121,3 +121,11 @@ export interface TextBounds {
   x1: number;
   y1: number;
 }
+
+export interface TextStyleInfo {
+  baseFont: string;
+  flags: number;
+  bold: boolean;
+  italic: boolean;
+  serif: boolean;
+}

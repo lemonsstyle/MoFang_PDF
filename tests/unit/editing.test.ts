@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { PDFDocument, StandardFonts, rgb, degrees } from "pdf-lib";
+import fontkit from "@pdf-lib/fontkit";
 import { applyTextEdits, type TextEditSpec } from "../../src/engine/textEdit";
+import { removeTextInRegions } from "../../src/engine/contentStream";
+import { loadPdf } from "../../src/engine/pdfOps";
 import { addWatermark } from "../../src/engine/watermark";
 import { addPageNumbers } from "../../src/engine/pageNumbers";
 import { inspectForm, applyFillAndSign } from "../../src/engine/forms";
@@ -285,5 +288,38 @@ describe("lossless compression", () => {
     expect(doc.getPageCount()).toBe(1);
     expect(doc.getTitle()).toBeFalsy();
     expect(result.notes.join(" ")).toContain("元数据");
+  });
+});
+describe("original font detection", () => {
+  it("detects bold/serif/italic font metadata in a dry run without touching the page", async () => {
+    const doc = await PDFDocument.create();
+    const bold = await doc.embedFont(StandardFonts.HelveticaBold);
+    const italic = await doc.embedFont(StandardFonts.TimesRomanItalic);
+    doc.registerFontkit(fontkit);
+    const cjkBold = await doc.embedFont(loadCjkFont("NotoSansSC-Bold.otf"), { subset: true });
+    const page = doc.addPage([400, 320]);
+    page.drawText("Bold Line", { x: 40, y: 240, size: 20, font: bold });
+    page.drawText("Italic Line", { x: 40, y: 180, size: 20, font: italic });
+    page.drawText("中文加粗", { x: 40, y: 120, size: 20, font: cjkBold });
+    const bytes = await doc.save();
+
+    const loaded = await loadPdf(bytes);
+    const p = loaded.getPage(0);
+    const targets = [
+      { x0: 38, y0: 232, x1: 200, y1: 262 },
+      { x0: 38, y0: 172, x1: 200, y1: 202 },
+      { x0: 38, y0: 112, x1: 200, y1: 142 },
+    ];
+    const report = removeTextInRegions(loaded, p, targets, { dryRun: true });
+    expect(report.supported).toBe(true);
+    expect(report.styles?.[0]).toMatchObject({ serif: false, bold: true });
+    expect(report.styles?.[0]?.baseFont).toContain("Helvetica-Bold");
+    expect(report.styles?.[1]).toMatchObject({ serif: true, italic: true });
+    expect(report.styles?.[2]).toMatchObject({ serif: false, bold: true });
+    expect(report.removed).toEqual([false, false, false]);
+    // dry run must not modify the document text
+    const texts = await pdfText(await loaded.save());
+    expect(texts[0]).toContain("Bold Line");
+    expect(texts[0]).toContain("中文加粗");
   });
 });

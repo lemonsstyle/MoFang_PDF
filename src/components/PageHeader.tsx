@@ -20,7 +20,7 @@ export function PageHeader({
   className?: string;
 }) {
   return (
-    <header className={cn("mb-5", className)}>
+    <header className={cn("mb-4", className)}>
       {back ? (
         <Link to={back.to} className="mb-3 inline-flex items-center gap-1.5 text-xs text-muted transition-colors hover:text-accent">
           <ArrowLeft className="h-3.5 w-3.5" />
@@ -35,7 +35,7 @@ export function PageHeader({
                 {icon}
               </span>
             ) : null}
-            <h1 className="text-[1.4rem] font-semibold leading-tight tracking-tight text-ink">{title}</h1>
+            <h1 className="text-[1.3rem] font-semibold leading-tight tracking-tight text-ink">{title}</h1>
           </div>
           {description ? (
             <p className="mt-1.5 max-w-2xl text-[0.82rem] leading-relaxed text-muted">{description}</p>
