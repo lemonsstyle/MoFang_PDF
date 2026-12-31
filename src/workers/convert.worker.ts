@@ -20,8 +20,7 @@ import { addPageNumbers, type PageNumberOptions } from "../engine/pageNumbers";
 import { assembleRasterPdf, imagesToPdf, type ImagesToPdfOptions, type ImageInput } from "../engine/imagesToPdf";
 import { compressImages, compressLossless } from "../engine/compress";
 import { buildXlsx, type XlsxSheet } from "../engine/xlsxWriter";
-import { applyTextEdits, type ImageEditSpec, type TextEditSpec } from "../engine/textEdit";
-import { removeTextInRegions, viewportRectToUserBounds } from "../engine/contentStream";
+import { applyTextEdits, inspectTextRunStyles, type ImageEditSpec, type TextEditSpec } from "../engine/textEdit";
 import type { EmbeddedFontData, TextBounds, TextStyleInfo } from "../lib/types";
 import { applyFillAndSign, inspectForm, type FieldValue, type StampItem } from "../engine/forms";
 
@@ -211,33 +210,10 @@ serveWorker({
     },
     ctx,
   ) => {
-    const doc = await loadPdf(u8(payload.bytes));
-    const styles: (TextStyleInfo | null)[] = payload.targets.map(() => null);
-    const embeddedFonts: Record<string, EmbeddedFontData> = {};
-    const byPage = new Map<number, number[]>();
-    payload.targets.forEach((target, index) => {
-      const list = byPage.get(target.pageNumber) ?? [];
-      list.push(index);
-      byPage.set(target.pageNumber, list);
-    });
-    for (const [pageNumber, indices] of byPage.entries()) {
-      await ctx.tick();
-      const page = doc.getPage(pageNumber);
-      if (!page) continue;
-      const bounds = indices.map((i) =>
-        viewportRectToUserBounds(payload.targets[i].viewportTransform, payload.targets[i].bounds),
-      );
-      try {
-        const report = removeTextInRegions(doc, page, bounds, { dryRun: true });
-        Object.assign(embeddedFonts, report.embeddedFonts || {});
-        indices.forEach((targetIndex, k) => {
-          styles[targetIndex] = report.styles?.[k] ?? null;
-        });
-      } catch {
-        // style inspection is best-effort; UI falls back to PDF.js heuristics
-      }
-    }
-    return { styles, embeddedFonts };
+    const targets = payload.targets;
+    const result = await inspectTextRunStyles(u8(payload.bytes), targets);
+    void ctx;
+    return { styles: result.styles, runIds: result.runIds };
   },
 
   "textEdit.apply": async (payload: {
@@ -247,16 +223,20 @@ serveWorker({
     originalFonts?: Record<string, ArrayBuffer | Uint8Array>;
     images?: (Omit<ImageEditSpec, "imageBytes"> & { imageBytes: ArrayBuffer | Uint8Array })[];
   }) => {
-    const keys = new Set<TextEditFontKey>(payload.fontKeys || []);
-    for (const edit of payload.edits) {
-      if (edit.newText?.trim()) keys.add(edit.fontKey);
-    }
-    const fonts = await loadFonts(keys);
+    const requestedKeys = new Set<TextEditFontKey>(payload.fontKeys || []);
+    const explicitFonts = await loadFonts(requestedKeys);
     const originalFonts = Object.fromEntries(
       Object.entries(payload.originalFonts || {}).map(([id, bytes]) => [id, u8(bytes)]),
     );
     const images = (payload.images || []).map((image) => ({ ...image, imageBytes: u8(image.imageBytes) }));
-    return await applyTextEdits(u8(payload.bytes), payload.edits, fonts, originalFonts, images);
+    return await applyTextEdits(
+      u8(payload.bytes),
+      payload.edits,
+      explicitFonts,
+      originalFonts,
+      images,
+      { loadFontBytes: (key) => loadFont(key) },
+    );
   },
 
   "forms.inspect": async (payload: { bytes: ArrayBuffer }) => {

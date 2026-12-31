@@ -166,4 +166,12 @@ export interface TextStyleInfo {
   serif: boolean;
   standardFont?: StandardFontName;
   embeddedFontId?: string;
+  /** Exact nonstroking fill colour read from the content stream, if known. */
+  color?: { r: number; g: number; b: number };
+  /** Visual font size in points including text/CTM scaling. */
+  fontSize?: number;
+  /** Baseline angle in degrees (CCW in user space). */
+  angle?: number;
+  /** IDs of the stream text runs that make up this segment. */
+  runIds?: string[];
 }

@@ -65,6 +65,7 @@ interface EditState {
   fontKey: TextEditFontKey;
   standardFont?: StandardFontName;
   embeddedFontId?: string;
+  runIds?: string[];
   useOriginalFont: boolean;
   forceCover: boolean;
   originalFontGuess: TextEditFontKey;
@@ -180,6 +181,41 @@ function resolveFontGuess(
   return { originalFontGuess, originalFontLabel };
 }
 
+function rgbUnitHex(c: { r: number; g: number; b: number }): string {
+  const to = (v: number) => Math.max(0, Math.min(255, Math.round(v * 255))).toString(16).padStart(2, "0");
+  return `#${to(c.r)}${to(c.g)}${to(c.b)}`;
+}
+
+function buildTextEditSpec(edit: EditState, page: PageTextData): TextEditSpec {
+  const custom = edit.customSize.trim() ? Number(edit.customSize) : undefined;
+  return {
+    pageNumber: edit.pageNumber,
+    mode: edit.mode,
+    forceCover: edit.forceCover,
+    runIds: edit.runIds,
+    bounds: edit.bounds,
+    anchorX: edit.anchorX,
+    baselineY: edit.baselineY,
+    originalText: edit.originalText,
+    newText: edit.newText,
+    fontKey: edit.fontKey,
+    useOriginalFont: edit.useOriginalFont,
+    standardFont: edit.useOriginalFont ? edit.standardFont : undefined,
+    embeddedFontId: edit.useOriginalFont ? edit.embeddedFontId : undefined,
+    fontSize: edit.fontSize,
+    customFontSize: custom && Number.isFinite(custom) && custom > 0 ? custom : undefined,
+    color: rgbUnit(edit.colorHex, { r: 0.1, g: 0.1, b: 0.1 }),
+    coverColor: rgbUnit(edit.coverColorHex, { r: 1, g: 1, b: 1 }),
+    autoShrink: edit.autoShrink,
+    wrap: edit.wrap,
+    align: edit.align,
+    viewportTransform: page.viewportTransform,
+    pageViewWidth: page.width,
+    pageViewHeight: page.height,
+    pageRotation: page.rotation,
+  };
+}
+
 let measureCtx: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D | null = null;
 
 function measureTextWidth(text: string, fontCss: string): number {
@@ -254,6 +290,10 @@ function EditTextStudio({ tool }: { tool: ToolDef }) {
   const originalFontsRef = useRef<Record<string, EmbeddedFontData>>({});
   const originalFontFacesRef = useRef<FontFace[]>([]);
   const { session, error: sessionError } = usePdfSession(bytes);
+  const [previewBytes, setPreviewBytes] = useState<Uint8Array | null>(null);
+  const [previewAppliedKey, setPreviewAppliedKey] = useState("");
+  const previewSeqRef = useRef(0);
+  const { session: previewPdfSession } = usePdfSession(previewBytes);
 
   const linesByPage = useMemo(
     () => (textPages ? textPages.map((page) => buildLineSegments(page)) : []),
@@ -269,6 +309,40 @@ function EditTextStudio({ tool }: { tool: ToolDef }) {
   const selectedImage = selectedKey ? images.find((image) => image.id === selectedKey) || null : null;
   const actionableEditCount = edits.filter((edit) => edit.mode !== "insert" || edit.newText.trim()).length + images.length;
   const totalEditCount = edits.length + images.length;
+
+  const replacePreviewSpecs = useMemo(() => {
+    if (!textPages) return [];
+    return edits
+      .filter((e) => e.mode === "replace" && (e.newText !== e.originalText || e.customSize.trim().length > 0 || e.wrap))
+      .sort((a, b) => a.pageNumber - b.pageNumber || a.segmentIndex - b.segmentIndex)
+      .map((e) => buildTextEditSpec(e, textPages[e.pageNumber]));
+  }, [edits, textPages]);
+  const previewKey = useMemo(() => JSON.stringify(replacePreviewSpecs), [replacePreviewSpecs]);
+  const previewReady = previewBytes !== null && previewAppliedKey === previewKey;
+
+  useEffect(() => {
+    if (!bytes || replacePreviewSpecs.length === 0) {
+      previewSeqRef.current += 1;
+      setPreviewBytes(null);
+      setPreviewAppliedKey("");
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      const seq = ++previewSeqRef.current;
+      convertCall<{ bytes: Uint8Array }>("textEdit.apply", {
+        bytes: bytes.slice(),
+        edits: replacePreviewSpecs,
+        images: [],
+        fontKeys: [],
+        originalFonts: {},
+      }).then((res) => {
+        if (seq !== previewSeqRef.current) return;
+        setPreviewBytes(res.bytes);
+        setPreviewAppliedKey(previewKey);
+      }).catch(() => {});
+    }, 300);
+    return () => window.clearTimeout(timer);
+  }, [bytes, replacePreviewSpecs, previewKey]);
 
   useEffect(() => {
     rawCacheRef.current.clear();
@@ -391,16 +465,7 @@ function EditTextStudio({ tool }: { tool: ToolDef }) {
             { bytes: copy.buffer, targets },
           )
             .then((result) => {
-              originalFontsRef.current = result.embeddedFonts || {};
-              for (const [id, data] of Object.entries(originalFontsRef.current)) {
-                const face = new FontFace(embeddedFontFamily(id), data.bytes.slice().buffer);
-                void face.load().then(() => {
-                  if (cancelled) return;
-                  document.fonts.add(face);
-                  originalFontFacesRef.current.push(face);
-                  setFontsTick((tick) => tick + 1);
-                }).catch(() => {});
-              }
+              originalFontsRef.current = {};
               const map = new Map<string, TextStyleInfo>();
               let cursor = 0;
               lineGroups.forEach((segments, pageIndex) => {
@@ -520,18 +585,19 @@ function EditTextStudio({ tool }: { tool: ToolDef }) {
         anchorX: seg.x0,
         baselineY: seg.baseline,
         originalText: seg.text,
-        fontSize: seg.fontSize || 12,
+        fontSize: originalStyle?.fontSize && originalStyle.fontSize > 1 ? originalStyle.fontSize : seg.fontSize || 12,
         newText: seg.text,
         fontKey: originalFontGuess,
         standardFont: originalStyle?.standardFont,
         embeddedFontId: originalStyle?.embeddedFontId,
-        useOriginalFont: !!(originalStyle?.embeddedFontId || originalStyle?.standardFont),
+        runIds: originalStyle?.runIds,
+        useOriginalFont: !!originalStyle,
         forceCover: ocrPages.includes(currentPage),
         originalFontGuess,
         originalFontLabel,
         lowContrast,
         customSize: "",
-        colorHex: colors.textHex,
+        colorHex: originalStyle?.color ? rgbUnitHex(originalStyle.color) : colors.textHex,
         coverColorHex: colors.backgroundHex,
         autoShrink: false,
         wrap: false,
@@ -882,34 +948,7 @@ function EditTextStudio({ tool }: { tool: ToolDef }) {
     const sorted = edits
       .filter((edit) => edit.mode !== "insert" || edit.newText.trim().length > 0)
       .sort((a, b) => a.pageNumber - b.pageNumber || a.segmentIndex - b.segmentIndex);
-    const payload: TextEditSpec[] = sorted.map((edit) => {
-      const page = textPages[edit.pageNumber];
-      const custom = edit.customSize.trim() ? Number(edit.customSize) : undefined;
-      return {
-        pageNumber: edit.pageNumber,
-        mode: edit.mode,
-        forceCover: edit.forceCover,
-        bounds: edit.bounds,
-        anchorX: edit.anchorX,
-        baselineY: edit.baselineY,
-        originalText: edit.originalText,
-        newText: edit.newText,
-        fontKey: edit.fontKey,
-        standardFont: edit.useOriginalFont ? edit.standardFont : undefined,
-        embeddedFontId: edit.useOriginalFont ? edit.embeddedFontId : undefined,
-        fontSize: edit.fontSize,
-        customFontSize: custom && Number.isFinite(custom) && custom > 0 ? custom : undefined,
-        color: rgbUnit(edit.colorHex, { r: 0.1, g: 0.1, b: 0.1 }),
-        coverColor: rgbUnit(edit.coverColorHex, { r: 1, g: 1, b: 1 }),
-        autoShrink: edit.autoShrink,
-        wrap: edit.wrap,
-        align: edit.align,
-        viewportTransform: page.viewportTransform,
-        pageViewWidth: page.width,
-        pageViewHeight: page.height,
-        pageRotation: page.rotation,
-      };
-    });
+    const payload: TextEditSpec[] = sorted.map((edit) => buildTextEditSpec(edit, textPages[edit.pageNumber]));
     submitTool({
       toolId: tool.id,
       toolName: tool.name,
@@ -1172,6 +1211,70 @@ function EditTextStudio({ tool }: { tool: ToolDef }) {
     );
   };
 
+  const renderCommittedHitbox = (edit: EditState) => {
+    const key = edit.id;
+    const left = edit.bounds.x0 * scaleX;
+    const top = edit.bounds.y0 * scaleX;
+    const width = Math.max(6, (edit.bounds.x1 - edit.bounds.x0) * scaleX);
+    const height = Math.max(8, (edit.bounds.y1 - edit.bounds.y0) * scaleX);
+    const selected = selectedKey === key;
+    const title = `正在编辑：${edit.originalText}`;
+    return (
+      <button
+        key={key}
+        type="button"
+        data-testid="committed-edit-hitbox"
+        onClick={(e) => {
+          e.stopPropagation();
+          if (suppressClickRef.current) {
+            suppressClickRef.current = false;
+            return;
+          }
+          if (interactionMode === "insert") {
+            handleInsertPointer(e);
+            return;
+          }
+          sampleRequestRef.current += 1;
+          setSamplingKey(null);
+          setDraft(null);
+          setSelectedKey(key);
+        }}
+        className={cn(
+          "absolute block cursor-text bg-transparent text-left",
+          selected ? "z-20 shadow-[0_0_0_1.5px_var(--c-accent)]" : "z-10 hover:shadow-[0_0_0_1px_rgba(46,107,87,0.55)]",
+        )}
+        style={{
+          left,
+          top,
+          width: edit.wrap ? width : "max-content",
+          minWidth: width,
+          minHeight: height,
+          backgroundColor: "transparent",
+        }}
+        title={title}
+        aria-label={title}
+      >
+        <span
+          aria-hidden
+          className="block"
+          style={{
+            visibility: "hidden",
+            fontSize: `${Math.max(5, edit.fontSize * scaleX)}px`,
+            lineHeight: 1.28,
+            whiteSpace: edit.wrap ? "pre-wrap" : "nowrap",
+          }}
+        >
+          {edit.newText || " "}
+        </span>
+        {selected ? (
+          <span className="absolute -right-1.5 -top-1.5 flex h-4 w-4 items-center justify-center rounded-full bg-accent text-accentink shadow" aria-hidden>
+            <Pencil className="h-2.5 w-2.5" />
+          </span>
+        ) : null}
+      </button>
+    );
+  };
+
   const renderImagePreview = (image: ImageEditState) => {
     const selected = selectedKey === image.id;
     return (
@@ -1329,14 +1432,14 @@ function EditTextStudio({ tool }: { tool: ToolDef }) {
                 <Field label="字体" hint={`${selectedEdit.mode === "insert" ? "附近文字" : "原字体"}：${selectedEdit.originalFontLabel || FONT_LABELS[selectedEdit.originalFontGuess]}`}>
                   <select
                     className="select"
-                    value={selectedEdit.useOriginalFont && (selectedEdit.standardFont || selectedEdit.embeddedFontId) ? "original" : selectedEdit.fontKey}
+                    value={selectedEdit.useOriginalFont && (selectedEdit.standardFont || selectedEdit.embeddedFontId || selectedEdit.runIds?.length) ? "original" : selectedEdit.fontKey}
                     onChange={(e) => {
                       if (e.target.value === "original") patchSelected({ useOriginalFont: true });
                       else patchSelected({ fontKey: e.target.value as TextEditFontKey, useOriginalFont: false });
                     }}
                   >
-                    {selectedEdit.standardFont || selectedEdit.embeddedFontId ? (
-                      <option value="original">原字体 · {selectedEdit.standardFont || selectedEdit.originalFontLabel}</option>
+                    {selectedEdit.standardFont || selectedEdit.embeddedFontId || selectedEdit.runIds?.length ? (
+                      <option value="original">原字体 · {selectedEdit.originalFontLabel || selectedEdit.standardFont}</option>
                     ) : null}
                     {FONT_KEYS.map((key) => (
                       <option key={key} value={key}>
@@ -1534,7 +1637,7 @@ function EditTextStudio({ tool }: { tool: ToolDef }) {
                   style={{ width: displayWidth, height: pageHeightPx }}
                 >
                   <SessionPageImage
-                    session={session}
+                    session={previewReady && previewPdfSession ? previewPdfSession : session}
                     pageIndex={currentPage}
                     pageWidth={pageData.width}
                     pageHeight={pageData.height}
@@ -1552,6 +1655,11 @@ function EditTextStudio({ tool }: { tool: ToolDef }) {
                       else deselect();
                     }}
                   >
+                    {replacePreviewSpecs.length > 0 && !previewReady ? (
+                      <div className="pointer-events-none absolute right-3 top-3 z-30 rounded bg-panel/90 px-2 py-0.5 text-[0.65rem] text-muted shadow">
+                        正在渲染原字体真实效果…
+                      </div>
+                    ) : null}
                     {segments.map((seg, segIndex) => {
                       const key = `${currentPage}:${segIndex}`;
                       const edit = editMap.get(key);
@@ -1561,6 +1669,7 @@ function EditTextStudio({ tool }: { tool: ToolDef }) {
                       const height = Math.max(8, (seg.yBottom - seg.yTop) * scaleX);
                       const selected = selectedKey === key;
                       const isSampling = samplingKey === key;
+                      if (edit && edit.mode === "replace" && previewReady) return renderCommittedHitbox(edit);
                       if (edit) return renderEditPreview(edit);
                       return (
                         <button

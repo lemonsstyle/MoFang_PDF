@@ -4,6 +4,7 @@ test-results/
 playwright-report/
 tests/artifacts/
 *.log
-extension/
+extension/dist/
+extension/releases/
 dist/
 .DS_Store

@@ -918,7 +918,7 @@ async function runEditText({ files, config, ctx }: ToolRunInput): Promise<ToolRu
   ctx.progress(0.12, "重写文字对象");
   const result = await convertCall<{
     bytes: Uint8Array;
-    results: { index: number; page: number; mode: "insert" | "object" | "cover" | "failed"; message?: string; lines: string[]; fontSize: number; fontName?: string }[];
+    results: { index: number; page: number; mode: "insert" | "object" | "cover" | "failed"; message?: string; lines: string[]; fontSize: number; fontName?: string; fontSource?: "embedded" | "standard" | "fallback" | "mixed"; uncoveredChars?: string[] }[];
     removedOps: number;
     imageCount: number;
   }>(
@@ -942,17 +942,22 @@ async function runEditText({ files, config, ctx }: ToolRunInput): Promise<ToolRu
       notes.push({ kind: "error", text: `第 ${r.page + 1} 页第 ${r.index + 1} 项修改失败：${r.message || "未知错误"}` });
     }
   }
+  const mixedCount = result.results.filter((r) => r.fontSource === "mixed").length;
   if (notes.length === 0) {
     notes.push({
       kind: "success",
       text: scanCount > 0
         ? "扫描页已在原 PDF 上完成背景覆盖与文字重写，未修改的扫描内容保持不变。"
         : result.imageCount > 0
-          ? "文字与图片已写入，插入内容未移除或遮盖下方原对象。"
-        : insertCount > 0
-          ? "文字修改与新增内容已写入，新增文字未移除或遮盖下方原内容。"
-          : "所有修改均以对象级方式完成：移除原文字算子并重新排版，原背景保持不变。",
+          ? "文字与图片已写入，插入内容未移除或遮盖下方原内容。"
+          : "已在原位置原位改写文字对象：保留原字体、字号、颜色、基线与周边矢量背景，未叠加白块。",
     });
+    if (mixedCount > 0) {
+      notes.push({
+        kind: "info",
+        text: `${mixedCount} 处修改包含原字体子集之外的新字符：其余字符仍为原字体，仅对缺字的词/字用相近字体补全。`,
+      });
+    }
   }
   return {
     outputs: [outputFromBytes(name, result.bytes, MIME.pdf)],
