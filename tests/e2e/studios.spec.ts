@@ -26,6 +26,7 @@ test.describe("交互工作室", () => {
     await page.mouse.move(gripBox.x + gripBox.width / 2 - 20, gripBox.y + gripBox.height / 2, { steps: 4 });
     await page.mouse.move(firstBox.x + firstBox.width / 2, firstBox.y + firstBox.height / 2, { steps: 12 });
     await page.mouse.up();
+    await page.waitForTimeout(250);
     await expect(cards.first()).toHaveAttribute("data-source-page", "2");
     await expect(cards.nth(1)).toHaveAttribute("data-source-page", "1");
 
@@ -63,6 +64,7 @@ test.describe("交互工作室", () => {
   });
 
   test("编辑文本：对象级移除原文字并重写（含中文）", async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 720 });
     await openTool(page, "edit-text");
     await uploadFiles(page, ["text-edit.pdf"]);
     const lineButtons = page.locator('button[title^="点击编辑："]');
@@ -94,6 +96,14 @@ test.describe("交互工作室", () => {
 
     await expect(page.getByText("修改列表")).toBeVisible();
     await expect(page.getByText("2 项", { exact: true })).toBeVisible();
+    const panelSize = await page.locator(".editor-panel").evaluate((el) => ({
+      client: el.clientHeight,
+      scroll: el.scrollHeight,
+      pageClient: document.documentElement.clientHeight,
+      pageScroll: document.documentElement.scrollHeight,
+    }));
+    expect(panelSize.scroll).toBe(panelSize.client);
+    expect(panelSize.pageScroll).toBe(panelSize.pageClient);
     await page.getByRole("button", { name: /生成修改后的 PDF（2 项）/ }).click();
     const article = await waitForFirstJobDone(page);
     await expect(article).toContainText("已应用 2 项文字修改");
@@ -110,6 +120,54 @@ test.describe("交互工作室", () => {
     expect(texts[0]).not.toContain("墨方科技有限公司");
     // untouched line remains
     expect(texts[0]).toContain("Total Due: $1,280.50");
+  });
+
+  test("编辑文本：点击插入、拖动并保留原页面内容", async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await openTool(page, "edit-text");
+    await uploadFiles(page, ["text-edit.pdf"]);
+    await expect(page.locator('button[title^="点击编辑："]').first()).toBeVisible({ timeout: 30_000 });
+    await page.getByRole("tab", { name: "插入文字" }).click();
+    const pdfPage = page.locator("[data-edit-page]");
+    const pageBox = await pdfPage.boundingBox();
+    if (!pageBox) throw new Error("PDF page not visible");
+    await page.mouse.click(pageBox.x + pageBox.width * 0.58, pageBox.y + pageBox.height * 0.78);
+    const textarea = page.locator("textarea");
+    await expect(textarea).toBeVisible();
+    await textarea.fill("Inserted locally 本地插入");
+    const inserted = page.getByTestId("inserted-text");
+    await expect(inserted).toContainText("Inserted locally 本地插入");
+    const before = await inserted.boundingBox();
+    if (!before) throw new Error("inserted text not visible");
+    await page.mouse.move(before.x + 12, before.y + 8);
+    await page.mouse.down();
+    await page.mouse.move(before.x + 42, before.y + 28, { steps: 5 });
+    await page.mouse.up();
+    await inserted.focus();
+    await page.keyboard.press("ArrowRight");
+    const after = await inserted.boundingBox();
+    if (!after) throw new Error("inserted text moved out of view");
+    expect(after.x).toBeGreaterThan(before.x + 20);
+    expect(after.y).toBeGreaterThan(before.y + 10);
+
+    const viewport = await page.evaluate(() => ({
+      height: innerHeight,
+      scrollHeight: document.documentElement.scrollHeight,
+      width: innerWidth,
+      scrollWidth: document.documentElement.scrollWidth,
+    }));
+    expect(viewport.scrollHeight).toBe(viewport.height);
+    expect(viewport.scrollWidth).toBe(viewport.width);
+
+    await page.getByRole("button", { name: /生成修改后的 PDF（1 项）/ }).click();
+    const article = await waitForFirstJobDone(page);
+    await expect(article).toContainText("1 项新增文字");
+    const { filePath } = await downloadFirstJob(page, "single");
+    const { pdfText } = await import("../unit/helpers");
+    const text = (await pdfText(new Uint8Array(readFileSync(filePath))))[0];
+    expect(text).toContain("Inserted locally 本地插入");
+    expect(text).toContain("Invoice Number: INV-2026-001");
+    expect(text).toContain("Total Due: $1,280.50");
   });
 
   test("填写与签名：填写表单、手写签名、放置文字并压平", async ({ page }) => {

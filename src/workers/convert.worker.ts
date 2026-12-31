@@ -22,7 +22,7 @@ import { compressImages, compressLossless } from "../engine/compress";
 import { buildXlsx, type XlsxSheet } from "../engine/xlsxWriter";
 import { applyTextEdits, type TextEditSpec } from "../engine/textEdit";
 import { removeTextInRegions, viewportRectToUserBounds } from "../engine/contentStream";
-import type { TextBounds, TextStyleInfo } from "../lib/types";
+import type { EmbeddedFontData, TextBounds, TextStyleInfo } from "../lib/types";
 import { applyFillAndSign, inspectForm, type FieldValue, type StampItem } from "../engine/forms";
 
 installWorkerNetMonitor("convert");
@@ -213,6 +213,7 @@ serveWorker({
   ) => {
     const doc = await loadPdf(u8(payload.bytes));
     const styles: (TextStyleInfo | null)[] = payload.targets.map(() => null);
+    const embeddedFonts: Record<string, EmbeddedFontData> = {};
     const byPage = new Map<number, number[]>();
     payload.targets.forEach((target, index) => {
       const list = byPage.get(target.pageNumber) ?? [];
@@ -228,6 +229,7 @@ serveWorker({
       );
       try {
         const report = removeTextInRegions(doc, page, bounds, { dryRun: true });
+        Object.assign(embeddedFonts, report.embeddedFonts || {});
         indices.forEach((targetIndex, k) => {
           styles[targetIndex] = report.styles?.[k] ?? null;
         });
@@ -235,20 +237,24 @@ serveWorker({
         // style inspection is best-effort; UI falls back to PDF.js heuristics
       }
     }
-    return { styles };
+    return { styles, embeddedFonts };
   },
 
   "textEdit.apply": async (payload: {
     bytes: ArrayBuffer;
     edits: TextEditSpec[];
     fontKeys?: TextEditFontKey[];
+    originalFonts?: Record<string, ArrayBuffer | Uint8Array>;
   }) => {
     const keys = new Set<TextEditFontKey>(payload.fontKeys || []);
     for (const edit of payload.edits) {
       if (edit.newText?.trim()) keys.add(edit.fontKey);
     }
     const fonts = await loadFonts(keys);
-    return await applyTextEdits(u8(payload.bytes), payload.edits, fonts);
+    const originalFonts = Object.fromEntries(
+      Object.entries(payload.originalFonts || {}).map(([id, bytes]) => [id, u8(bytes)]),
+    );
+    return await applyTextEdits(u8(payload.bytes), payload.edits, fonts, originalFonts);
   },
 
   "forms.inspect": async (payload: { bytes: ArrayBuffer }) => {

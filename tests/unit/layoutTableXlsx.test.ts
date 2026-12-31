@@ -58,6 +58,24 @@ describe("text layout", () => {
     expect(segments.some((s) => s.text === "Right column")).toBe(true);
   });
 
+  it("preserves explicit whitespace without adding duplicate spaces", () => {
+    const page: PageTextData = {
+      pageNumber: 0,
+      width: 600,
+      height: 800,
+      rotation: 0,
+      styles,
+      viewportTransform: [1, 0, 0, -1, 0, 800],
+      items: [
+        item("Hello", 50, 100, 12, 32),
+        item(" ", 82, 100, 12, 3),
+        item(" World", 85, 100, 12, 38),
+        item("again", 130, 100, 12, 30),
+      ],
+    };
+    expect(buildLineSegments(page)[0].text).toBe("Hello World again");
+  });
+
   it("orders two-column text left before right", () => {
     const items: PageTextItem[] = [];
     for (let i = 0; i < 5; i++) {

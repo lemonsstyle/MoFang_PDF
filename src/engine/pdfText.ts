@@ -54,13 +54,13 @@ export async function extractPdfText(
         const transform = viewport.transform as Matrix6;
         const content = await page.getTextContent();
         const items: PageTextItem[] = [];
+        const seen = new Set<string>();
         for (const raw of content.items as any[]) {
-          if (!raw || typeof raw.str !== "string") continue;
-          if (!raw.str.trim()) continue;
+          if (!raw || typeof raw.str !== "string" || raw.str.length === 0) continue;
           const tx = mul(raw.transform as Matrix6, transform);
           const fontSize = Math.abs(raw.height) || Math.hypot(tx[2], tx[3]) || 12;
           const width = typeof raw.width === "number" ? raw.width : 0;
-          items.push({
+          const item: PageTextItem = {
             str: raw.str,
             x: tx[4],
             y: tx[5],
@@ -68,7 +68,20 @@ export async function extractPdfText(
             height: fontSize,
             fontSize,
             fontName: raw.fontName || "",
-          });
+            hasEOL: !!raw.hasEOL,
+            direction: raw.dir === "rtl" ? "rtl" : "ltr",
+          };
+          const key = [
+            item.str,
+            item.x.toFixed(3),
+            item.y.toFixed(3),
+            item.width.toFixed(3),
+            item.height.toFixed(3),
+            item.fontName,
+          ].join(":");
+          if (seen.has(key)) continue;
+          seen.add(key);
+          items.push(item);
         }
         const styles: Record<string, TextFontStyle> = {};
         for (const [key, value] of Object.entries(content.styles || {})) {

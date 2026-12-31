@@ -19,7 +19,7 @@ export function ToolLayout({
   return (
     <div className="animate-fade-in flex flex-col lg:h-full lg:min-h-0">
       <PageHeader
-        className="mb-4 shrink-0"
+        className="studio-header mb-4 shrink-0"
         title={tool.name}
         description={tool.description}
         icon={<Icon className="h-4 w-4" />}

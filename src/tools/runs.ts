@@ -917,14 +917,15 @@ async function runEditText({ files, config, ctx }: ToolRunInput): Promise<ToolRu
   ctx.progress(0.12, "重写文字对象");
   const result = await convertCall<{
     bytes: Uint8Array;
-    results: { index: number; page: number; mode: "object" | "cover" | "failed"; message?: string; lines: string[]; fontSize: number }[];
+    results: { index: number; page: number; mode: "insert" | "object" | "cover" | "failed"; message?: string; lines: string[]; fontSize: number; fontName?: string }[];
     removedOps: number;
   }>(
     "textEdit.apply",
-    { bytes, edits, fontKeys },
+    { bytes, edits, fontKeys, originalFonts: c.originalFonts || {} },
     { signal: ctx.signal, onProgress: (p, s) => ctx.progress(0.12 + 0.84 * p, s || "写入修改"), transfer: true },
   );
   const name = applyNameTemplate(c.outName || "{name}-已编辑", file.name, { ext: "pdf" });
+  const insertCount = result.results.filter((r) => r.mode === "insert").length;
   const objectCount = result.results.filter((r) => r.mode === "object").length;
   const coverCount = result.results.filter((r) => r.mode === "cover").length;
   const failedCount = result.results.filter((r) => r.mode === "failed").length;
@@ -938,15 +939,21 @@ async function runEditText({ files, config, ctx }: ToolRunInput): Promise<ToolRu
     }
   }
   if (notes.length === 0) {
-    notes.push({ kind: "success", text: "所有修改均以对象级方式完成：移除原文字算子并重新排版，原背景保持不变。" });
+    notes.push({
+      kind: "success",
+      text: insertCount > 0
+        ? "文字修改与新增内容已写入，新增文字未移除或遮盖下方原内容。"
+        : "所有修改均以对象级方式完成：移除原文字算子并重新排版，原背景保持不变。",
+    });
   }
   return {
     outputs: [outputFromBytes(name, result.bytes, MIME.pdf)],
     report: {
-      summary: `已应用 ${edits.length} 项文字修改（${objectCount} 项对象级重写，${coverCount} 项背景覆盖${failedCount ? `，${failedCount} 项失败` : ""}）`,
+      summary: `已应用 ${edits.length} 项文字修改（${objectCount} 项对象级重写，${insertCount} 项新增文字，${coverCount} 项背景覆盖${failedCount ? `，${failedCount} 项失败` : ""}）`,
       stats: [
         { label: "修改项", value: `${edits.length} 项` },
         { label: "对象级重写", value: `${objectCount} 项` },
+        { label: "新增文字", value: `${insertCount} 项` },
         { label: "覆盖回退", value: `${coverCount} 项` },
         { label: "移除原子算子", value: `${result.removedOps} 个` },
         { label: "输出大小", value: formatBytes(result.bytes.byteLength) },

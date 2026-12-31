@@ -97,18 +97,20 @@ export function Toggle({
   onChange,
   label,
   hint,
+  ariaLabel,
 }: {
   checked: boolean;
   onChange: (checked: boolean) => void;
   label: ReactNode;
   hint?: ReactNode;
+  ariaLabel?: string;
 }) {
   return (
     <button
       type="button"
       role="switch"
       aria-checked={checked}
-      aria-label={typeof label === "string" ? label : undefined}
+      aria-label={ariaLabel ?? (typeof label === "string" ? label : undefined)}
       onClick={() => onChange(!checked)}
       className="flex w-full items-start gap-3 text-left group"
     >
@@ -202,7 +204,7 @@ export function ColorField({
           aria-label={`${label}十六进制色值`}
           value={value}
           onChange={(e) => onChange(e.target.value)}
-          className="input font-mono !text-[0.78rem] uppercase"
+          className="input min-w-0 font-mono !text-[0.78rem] uppercase"
           maxLength={7}
         />
       </div>

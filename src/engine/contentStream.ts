@@ -10,7 +10,7 @@ import {
   decodePDFRawStream,
   type PDFPage,
 } from "pdf-lib";
-import type { TextBounds, TextStyleInfo } from "../lib/types";
+import type { EmbeddedFontData, TextBounds, TextStyleInfo } from "../lib/types";
 
 /* ------------------------------------------------------------------ */
 /* Matrix math (row-vector PDF convention: p' = p × M)                 */
@@ -274,9 +274,11 @@ interface FontInfo {
   ascent: number; // in 1/1000 em
   descent: number;
   standard?: StandardFontEmbedder;
+  standardFont?: StandardFonts;
   baseFont?: string;
   flags?: number;
   italicAngle?: number;
+  embeddedFont?: EmbeddedFontData & { id: string };
 }
 
 const STANDARD_NAMES: Record<string, string> = {
@@ -316,6 +318,29 @@ function readNumber(dict: PDFDict | undefined, key: string, fallback: number): n
   return obj ? obj.asNumber() : fallback;
 }
 
+function readEmbeddedFont(desc: PDFDict | undefined, baseFont: string): (EmbeddedFontData & { id: string }) | undefined {
+  if (!desc) return undefined;
+  try {
+    let stream = desc.lookup(PDFName.of("FontFile2")) as any;
+    if (!stream) {
+      const candidate = desc.lookup(PDFName.of("FontFile3")) as any;
+      if (candidate?.dict?.get(PDFName.of("Subtype"))?.toString() === "/OpenType") stream = candidate;
+    }
+    if (!stream?.dict) return undefined;
+    const bytes = decodePDFRawStream(stream).decode();
+    if (bytes.length < 12) return undefined;
+    let hash = 0x811c9dc5;
+    for (const byte of bytes) {
+      hash ^= byte;
+      hash = Math.imul(hash, 0x01000193);
+    }
+    const clean = baseFont.replace(/^[A-Z]{6}\+/, "") || "EmbeddedFont";
+    return { bytes, baseFont: clean, id: `${clean}-${(hash >>> 0).toString(16)}` };
+  } catch {
+    return undefined;
+  }
+}
+
 function loadFontInfo(doc: PDFDocument, fontDict: PDFDict | undefined): FontInfo {
   const fallback: FontInfo = {
     kind: "simple",
@@ -332,6 +357,7 @@ function loadFontInfo(doc: PDFDocument, fontDict: PDFDict | undefined): FontInfo
   let flags = 0;
   let italicAngle = 0;
   const dictBaseFont = fontDict.get(PDFName.of("BaseFont"))?.toString()?.replace(/^\//, "") || "";
+  const standardFont = STANDARD_NAMES[dictBaseFont.replace(/^[A-Z]{6}\+/, "")] as StandardFonts | undefined;
 
   const readDescriptor = (desc: PDFDict | undefined) => {
     if (!desc) return;
@@ -345,7 +371,8 @@ function loadFontInfo(doc: PDFDocument, fontDict: PDFDict | undefined): FontInfo
     const descendants = fontDict.lookupMaybe(PDFName.of("DescendantFonts"), PDFArray);
     const cidFont = descendants?.lookupMaybe(0, PDFDict);
     if (!cidFont) return fallback;
-    readDescriptor(cidFont.lookupMaybe(PDFName.of("FontDescriptor"), PDFDict));
+    const descriptor = cidFont.lookupMaybe(PDFName.of("FontDescriptor"), PDFDict);
+    readDescriptor(descriptor);
     const dw = readNumber(cidFont, "DW", 1000);
     const widths = new Map<number, number>();
     const wArray = cidFont.lookupMaybe(PDFName.of("W"), PDFArray);
@@ -381,6 +408,7 @@ function loadFontInfo(doc: PDFDocument, fontDict: PDFDict | undefined): FontInfo
       }
     }
     const cidBaseFont = cidFont.get(PDFName.of("BaseFont"))?.toString()?.replace(/^\//, "") || "";
+    const embeddedFont = readEmbeddedFont(descriptor, cidBaseFont || dictBaseFont);
     return {
       kind: "type0",
       known: widths.size > 0 || dw > 0,
@@ -391,6 +419,7 @@ function loadFontInfo(doc: PDFDocument, fontDict: PDFDict | undefined): FontInfo
       baseFont: cidBaseFont || dictBaseFont,
       flags,
       italicAngle,
+      embeddedFont,
     };
   }
 
@@ -402,6 +431,7 @@ function loadFontInfo(doc: PDFDocument, fontDict: PDFDict | undefined): FontInfo
   const descriptor = fontDict.lookupMaybe(PDFName.of("FontDescriptor"), PDFDict);
   readDescriptor(descriptor);
   const baseFont = dictBaseFont;
+  const embeddedFont = readEmbeddedFont(descriptor, baseFont);
   const firstChar = readNumber(fontDict, "FirstChar", 0);
   const widthsArray = fontDict.lookupMaybe(PDFName.of("Widths"), PDFArray);
   if (widthsArray && widthsArray.size() > 0) {
@@ -417,9 +447,11 @@ function loadFontInfo(doc: PDFDocument, fontDict: PDFDict | undefined): FontInfo
       defaultWidth: readNumber(descriptor, "MissingWidth", 0),
       ascent,
       descent,
+      standardFont,
       baseFont,
       flags,
       italicAngle,
+      embeddedFont,
     };
   }
   const standard = getStandardEmbedder(baseFont);
@@ -432,9 +464,11 @@ function loadFontInfo(doc: PDFDocument, fontDict: PDFDict | undefined): FontInfo
       ascent: 718,
       descent: -207,
       standard,
+      standardFont,
       baseFont,
       flags,
       italicAngle,
+      embeddedFont,
     };
   }
   return fallback;
@@ -548,6 +582,7 @@ export interface TextRemovalReport {
   removed: boolean[];
   /** Per target: original font metadata detected from the content stream (dry runs and removals). */
   styles?: (TextStyleInfo | null)[];
+  embeddedFonts?: Record<string, EmbeddedFontData>;
 }
 
 function deriveTextStyle(font: FontInfo): TextStyleInfo {
@@ -564,7 +599,15 @@ function deriveTextStyle(font: FontInfo): TextStyleInfo {
     /sans|hei|yahei|gothic|helvetica|arial|calibri|pingfang|hiragino|verdana|tahoma|dengxian|等线/.test(lower);
   const serifHint = /serif|song|sun|ming|mincho|times|georgia|fangsong|kai|book|gungsuh|batang|宋|楷|仿宋/.test(lower);
   const serif = (flags & 2) !== 0 ? true : sansHint ? false : serifHint ? true : false;
-  return { baseFont: base, flags, bold, italic, serif };
+  return {
+    baseFont: base,
+    flags,
+    bold,
+    italic,
+    serif,
+    standardFont: font.standardFont,
+    embeddedFontId: font.embeddedFont?.id,
+  };
 }
 
 interface Edit {
@@ -595,6 +638,7 @@ export function removeTextInRegions(
 ): TextRemovalReport {
   const removed = targets.map(() => false);
   const styles: (TextStyleInfo | null)[] = targets.map(() => null);
+  const embeddedFonts: Record<string, EmbeddedFontData> = {};
   if (targets.length === 0) {
     return { supported: true, removedOps: 0, removed, styles };
   }
@@ -730,6 +774,10 @@ export function removeTextInRegions(
           removed[i] = true;
           matchedAny = true;
           if (!styles[i]) styles[i] = deriveTextStyle(font);
+          if (font.embeddedFont) {
+            const { bytes, baseFont, id } = font.embeddedFont;
+            embeddedFonts[id] = { bytes, baseFont };
+          }
         }
       }
     }
@@ -932,7 +980,7 @@ export function removeTextInRegions(
   }
 
   if (options.dryRun) {
-    return { supported: true, removedOps: 0, removed: targets.map(() => false), styles };
+    return { supported: true, removedOps: 0, removed: targets.map(() => false), styles, embeddedFonts };
   }
 
   const finalRemoved = removed.map((ok, i) => ok && !blocked[i]);
@@ -967,7 +1015,7 @@ export function removeTextInRegions(
     };
   }
 
-  return { supported: true, removedOps, removed: finalRemoved, styles };
+  return { supported: true, removedOps, removed: finalRemoved, styles, embeddedFonts };
 }
 
 /** Convert a point in PDF.js viewport (scale 1) coordinates to PDF user space. */

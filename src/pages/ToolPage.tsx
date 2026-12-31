@@ -29,9 +29,10 @@ export default function ToolPage() {
 
   if (!tool) return <Navigate to="/" replace />;
   const Component = tool.component;
+  const studio = tool.id === "edit-text" || tool.id === "fill-sign" || tool.id === "organize";
 
   return (
-    <div className="mx-auto flex min-h-full w-full max-w-[1280px] flex-col px-5 py-4 sm:px-8 lg:h-full lg:min-h-0 lg:px-10">
+    <div className={`mx-auto flex min-h-full w-full flex-col px-5 py-4 sm:px-8 lg:h-full lg:min-h-0 ${studio ? "max-w-[1600px] lg:px-6" : "max-w-[1280px] lg:px-10"}`}>
       <Suspense fallback={<ToolSkeleton />}>
         <Component />
       </Suspense>

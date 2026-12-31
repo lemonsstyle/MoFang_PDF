@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { readFileSync } from "node:fs";
 import { PDFDocument, StandardFonts, rgb, degrees } from "pdf-lib";
 import fontkit from "@pdf-lib/fontkit";
 import { applyTextEdits, type TextEditSpec } from "../../src/engine/textEdit";
@@ -76,6 +77,47 @@ describe("content stream text editing", () => {
     const texts = await pdfText(result.bytes);
     expect(texts[0]).toContain("你好，墨方 PDF");
     expect(texts[0]).not.toContain("Alpha One");
+  });
+
+  it("reuses the original standard font and falls back only for uncovered glyphs", async () => {
+    const { bytes } = await makeEditFixture();
+    const latin = await applyTextEdits(
+      bytes,
+      [makeEdit({ newText: "Gamma — 9", standardFont: StandardFonts.Helvetica })],
+      { sans: font },
+    );
+    expect(latin.results[0].fontName).toBe(StandardFonts.Helvetica);
+    expect((await pdfText(latin.bytes))[0]).toContain("Gamma — 9");
+
+    const cjk = await applyTextEdits(
+      bytes,
+      [makeEdit({ newText: "新编号 9", standardFont: StandardFonts.Helvetica })],
+      { sans: font },
+    );
+    expect(cjk.results[0].fontName).not.toBe(StandardFonts.Helvetica);
+    expect((await pdfText(cjk.bytes))[0]).toContain("新编号 9");
+  });
+
+  it("inserts new text without removing underlying or neighboring content", async () => {
+    const { bytes } = await makeEditFixture();
+    const inserted = makeEdit({
+      mode: "insert",
+      originalText: "",
+      newText: "Inserted Note",
+      standardFont: StandardFonts.Helvetica,
+      bounds: { x0: 40, y0: 35, x1: 180, y1: 58 },
+      anchorX: 40,
+      baselineY: 55,
+    });
+    const result = await applyTextEdits(bytes, [makeEdit({}), inserted], { sans: font });
+    expect(result.results.map((r) => r.mode)).toEqual(["object", "insert"]);
+    expect(result.results[1].fontName).toBe(StandardFonts.Helvetica);
+    expect(result.removedOps).toBe(1);
+    const text = (await pdfText(result.bytes))[0];
+    expect(text).toContain("Gamma 9");
+    expect(text).toContain("Inserted Note");
+    expect(text).toContain("Beta Two");
+    expect(text).not.toContain("Alpha One");
   });
 
   it("shrink-to-fit keeps long replacement on one line", async () => {
@@ -328,12 +370,53 @@ describe("original font detection", () => {
     expect(report.supported).toBe(true);
     expect(report.styles?.[0]).toMatchObject({ serif: false, bold: true });
     expect(report.styles?.[0]?.baseFont).toContain("Helvetica-Bold");
-    expect(report.styles?.[1]).toMatchObject({ serif: true, italic: true });
+    expect(report.styles?.[0]?.standardFont).toBe(StandardFonts.HelveticaBold);
+    expect(report.styles?.[1]).toMatchObject({ serif: true, italic: true, standardFont: StandardFonts.TimesRomanItalic });
     expect(report.styles?.[2]).toMatchObject({ serif: false, bold: true });
     expect(report.removed).toEqual([false, false, false]);
     // dry run must not modify the document text
     const texts = await pdfText(await loaded.save());
     expect(texts[0]).toContain("Bold Line");
     expect(texts[0]).toContain("中文加粗");
+  });
+
+  it("reuses a complete embedded TrueType font and rejects uncovered glyphs", async () => {
+    const ttf = readFileSync(new URL("../../node_modules/pdfjs-dist/standard_fonts/LiberationSans-Regular.ttf", import.meta.url));
+    const doc = await PDFDocument.create();
+    doc.registerFontkit(fontkit);
+    const liberation = await doc.embedFont(ttf, { subset: false });
+    const page = doc.addPage([400, 300]);
+    page.drawText("Original ABC", { x: 40, y: 150, size: 20, font: liberation });
+    const bytes = await doc.save();
+    const loaded = await loadPdf(bytes);
+    const inspection = removeTextInRegions(
+      loaded,
+      loaded.getPage(0),
+      [{ x0: 38, y0: 135, x1: 180, y1: 175 }],
+      { dryRun: true },
+    );
+    const embeddedFontId = inspection.styles?.[0]?.embeddedFontId;
+    expect(embeddedFontId).toBeTruthy();
+    const embedded = inspection.embeddedFonts?.[embeddedFontId!];
+    expect(embedded?.bytes.length).toBeGreaterThan(1000);
+
+    const originalFonts = { [embeddedFontId!]: embedded!.bytes };
+    const reused = await applyTextEdits(
+      bytes,
+      [makeEdit({ originalText: "Original ABC", newText: "Original CAB", embeddedFontId })],
+      { sans: font },
+      originalFonts,
+    );
+    expect(reused.results[0].fontSource).toBe("embedded");
+    expect((await pdfText(reused.bytes))[0]).toContain("Original CAB");
+
+    const fallback = await applyTextEdits(
+      bytes,
+      [makeEdit({ originalText: "Original ABC", newText: "中文替换", embeddedFontId })],
+      { sans: font },
+      originalFonts,
+    );
+    expect(fallback.results[0].fontSource).toBe("fallback");
+    expect((await pdfText(fallback.bytes))[0]).toContain("中文替换");
   });
 });

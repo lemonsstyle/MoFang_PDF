@@ -12,6 +12,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { chromium } from "@playwright/test";
+import { PDFiumLibrary } from "@hyzyla/pdfium";
 import { unzipSync, strFromU8 } from "fflate";
 
 const __filename = fileURLToPath(import.meta.url);
@@ -73,6 +74,8 @@ async function main() {
 
   const userDataDir = mkdtempSync(path.join(os.tmpdir(), "mofang-ext-"));
   const context = await chromium.launchPersistentContext(userDataDir, {
+    channel: process.env.PLAYWRIGHT_CHANNEL || undefined,
+    executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH || undefined,
     headless: false,
     acceptDownloads: true,
     viewport: { width: 1440, height: 960 },
@@ -162,12 +165,27 @@ async function main() {
     await textarea.waitFor();
     await textarea.fill("Invoice Number: EXT-2027-001");
     await page.getByRole("button", { name: /完成/ }).click();
-    await page.getByRole("button", { name: /生成修改后的 PDF（1 项）/ }).click();
-    await waitForJob(page);
+    await page.getByRole("tab", { name: "插入文字" }).click();
+    const editPage = page.locator("[data-edit-page]");
+    const editBox = await editPage.boundingBox();
+    assert(editBox, "extension PDF page is visible");
+    await page.mouse.click(editBox.x + editBox.width * 0.58, editBox.y + editBox.height * 0.78);
+    await textarea.fill("Extension inserted 本地插入");
+    await page.getByRole("button", { name: /生成修改后的 PDF（2 项）/ }).click();
+    const editArticle = await waitForJob(page);
+    assert((await editArticle.innerText()).includes("新增文字"), "extension reports inserted text");
     const editedPdf = await downloadJob(page, "edited.pdf");
     const pdfBytes = readFileSync(editedPdf);
     assert(pdfBytes.subarray(0, 5).toString() === "%PDF-", "edited output is a PDF");
-    console.log("✓ text editing works in extension");
+    const pdfium = await PDFiumLibrary.init();
+    const editedDoc = await pdfium.loadDocument(new Uint8Array(pdfBytes));
+    const editedPage = editedDoc.getPage(0);
+    const editedText = editedPage.getText();
+    editedPage.close();
+    editedDoc.destroy();
+    assert(editedText.includes("EXT-2027-001"), "replacement survives in extension output");
+    assert(editedText.includes("Extension inserted 本地插入"), "inserted text survives in extension output");
+    console.log("✓ text replacement and insertion work in extension");
 
     await page.goto(base);
     await page.locator("h1").waitFor({ timeout: 20_000 });

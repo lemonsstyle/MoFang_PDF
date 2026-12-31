@@ -13,6 +13,10 @@ export default defineConfig({
   reporter: [["list"]],
   use: {
     baseURL,
+    channel: process.env.PLAYWRIGHT_CHANNEL || undefined,
+    launchOptions: {
+      executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH || undefined,
+    },
     viewport: { width: 1440, height: 960 },
     acceptDownloads: true,
     trace: "retain-on-failure",

@@ -34,13 +34,15 @@ function joinItems(items: PageTextItem[]): string {
   let prev: PageTextItem | null = null;
   for (const item of items) {
     const str = normalizeText(item.str);
+    if (!str) continue;
     if (!str.trim()) {
       if (out && !out.endsWith(" ")) out += " ";
+      prev = item;
       continue;
     }
     if (prev) {
       const gap = item.x - (prev.x + prev.width);
-      const lastChar = out.slice(-1);
+      const lastChar = out.trimEnd().slice(-1);
       const firstChar = str.trimStart()[0];
       const needSpace =
         gap > Math.max(0.18 * Math.min(item.fontSize, prev.fontSize), 0.8) &&
@@ -49,10 +51,11 @@ function joinItems(items: PageTextItem[]): string {
         !isCjk(firstChar);
       if (needSpace && !out.endsWith(" ") && !str.startsWith(" ")) out += " ";
     }
-    out += str;
+    if (out.endsWith(" ") && str.startsWith(" ")) out += str.slice(1);
+    else out += str;
     prev = item;
   }
-  return out.replace(/\s+/g, " ").trim();
+  return out.replace(/ +/g, " ").trim();
 }
 
 function detectStyle(item: PageTextItem, fontFamily?: string): { bold: boolean; italic: boolean } {
@@ -77,7 +80,7 @@ function detectRowTolerance(items: PageTextItem[]): number {
  * which separates columns and table cells.
  */
 export function buildLineSegments(page: PageTextData): TextLineSegment[] {
-  const items = page.items.filter((item) => item.str && item.str.trim().length > 0);
+  const items = page.items.filter((item) => item.str && (item.str.trim().length > 0 || item.width > 0));
   if (items.length === 0) return [];
   const rowTol = detectRowTolerance(items);
   const sorted = [...items].sort((a, b) => a.y - b.y || a.x - b.x);
@@ -135,7 +138,7 @@ export function buildLineSegments(page: PageTextData): TextLineSegment[] {
       const prev = group[group.length - 1];
       const gap = item.x - (prev.x + prev.width);
       const threshold = Math.max(Math.min(prev.fontSize, item.fontSize) * 1.6, 10);
-      if (gap > threshold) {
+      if (prev.hasEOL || gap > threshold) {
         flush();
         group.push(item);
       } else {

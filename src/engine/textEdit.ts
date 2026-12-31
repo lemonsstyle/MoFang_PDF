@@ -1,7 +1,7 @@
-import { PDFDocument, rgb, type PDFFont } from "pdf-lib";
+import { PDFDocument, StandardFonts, rgb, type PDFFont } from "pdf-lib";
 import fontkit from "@pdf-lib/fontkit";
 import { AppError } from "../lib/rpc";
-import type { TextBounds } from "../lib/types";
+import type { StandardFontName, TextBounds } from "../lib/types";
 import { loadPdf, savePdf } from "./pdfOps";
 import { removeTextInRegions, viewportRectToUserBounds } from "./contentStream";
 import { drawViewText, getPageGeometry, viewToUser } from "./pageGeometry";
@@ -11,6 +11,7 @@ export type TextEditFontKey = "sans" | "sans-bold" | "serif" | "serif-bold";
 export interface TextEditSpec {
   /** 0-based page index. */
   pageNumber: number;
+  mode?: "replace" | "insert";
   /** Original text run bounds in PDF.js viewport coordinates (scale 1, y down). */
   bounds: TextBounds;
   /** Baseline anchor x in viewport coordinates. */
@@ -20,6 +21,9 @@ export interface TextEditSpec {
   originalText: string;
   newText: string;
   fontKey: TextEditFontKey;
+  /** Original standard PDF font to reuse when its encoding covers the replacement. */
+  standardFont?: StandardFontName;
+  embeddedFontId?: string;
   /** Visual font size in points. */
   fontSize: number;
   /** Optional explicit size (otherwise uses fontSize and auto-fit). */
@@ -40,10 +44,12 @@ export interface TextEditSpec {
 export interface TextEditResult {
   index: number;
   page: number;
-  mode: "object" | "cover" | "failed";
+  mode: "insert" | "object" | "cover" | "failed";
   message?: string;
   lines: string[];
   fontSize: number;
+  fontName?: string;
+  fontSource?: "embedded" | "standard" | "fallback";
 }
 
 export interface ApplyTextEditsResult {
@@ -96,6 +102,7 @@ export async function applyTextEdits(
   pdfBytes: Uint8Array,
   edits: TextEditSpec[],
   fontBytes: Partial<Record<TextEditFontKey, Uint8Array>>,
+  originalFonts: Record<string, Uint8Array> = {},
 ): Promise<ApplyTextEditsResult> {
   if (edits.length === 0) throw new AppError("还没有任何文字修改。", "NO_EDITS");
   const doc = await loadPdf(pdfBytes);
@@ -112,32 +119,83 @@ export async function applyTextEdits(
     byPage.set(edit.pageNumber, list);
   });
 
-  // Embed needed fonts lazily
-  const embedded = new Map<TextEditFontKey, PDFFont>();
-  const getFont = async (key: TextEditFontKey): Promise<PDFFont> => {
-    if (embedded.has(key)) return embedded.get(key)!;
-    const bytes = fontBytes[key];
+  const embedded = new Map<string, PDFFont>();
+  const getFont = async (
+    edit: TextEditSpec,
+  ): Promise<{ font: PDFFont; source: "embedded" | "standard" | "fallback" }> => {
+    const original = edit.embeddedFontId ? originalFonts[edit.embeddedFontId] : undefined;
+    if (original) {
+      const cacheKey = `embedded:${edit.embeddedFontId}`;
+      try {
+        const metrics = fontkit.create(original) as any;
+        for (const char of edit.newText) {
+          const codePoint = char.codePointAt(0)!;
+          if (codePoint > 0x1f && !metrics.hasGlyphForCodePoint(codePoint)) {
+            throw new Error("原字体不包含新文字中的全部字符");
+          }
+        }
+        let font = embedded.get(cacheKey);
+        if (!font) {
+          font = await doc.embedFont(original, { subset: true });
+          embedded.set(cacheKey, font);
+        }
+        font.encodeText(edit.newText);
+        return { font, source: "embedded" };
+      } catch {
+        // Stripped subsets and newly uncovered glyphs require a fallback font.
+      }
+    }
+    if (edit.standardFont) {
+      const standard = edit.standardFont as StandardFonts;
+      const cacheKey = `standard:${standard}`;
+      let font = embedded.get(cacheKey);
+      if (!font) {
+        font = await doc.embedFont(standard);
+        embedded.set(cacheKey, font);
+      }
+      try {
+        font.encodeText(edit.newText);
+        return { font, source: "standard" };
+      } catch {
+        // The original font may not cover CJK or other newly inserted glyphs.
+      }
+    }
+    if (embedded.has(edit.fontKey)) return { font: embedded.get(edit.fontKey)!, source: "fallback" };
+    const bytes = fontBytes[edit.fontKey];
     if (!bytes) throw new AppError("缺少可嵌入的中文字体资源。", "FONT_MISSING");
     const font = await doc.embedFont(bytes, { subset: true });
-    embedded.set(key, font);
-    return font;
+    embedded.set(edit.fontKey, font);
+    return { font, source: "fallback" };
   };
 
-  // Remove original text operators first
-  const removalByPage = new Map<number, { report: ReturnType<typeof removeTextInRegions>; indices: number[] }>();
+  const removalByPage = new Map<number, {
+    indices: number[];
+    removed: Map<number, boolean>;
+    supported: boolean;
+    reason?: string;
+  }>();
   for (const [pageNumber, indices] of byPage.entries()) {
     const page = pages[pageNumber];
     if (!page) continue;
-    const targets = indices.map((i) => {
+    const replaceIndices = indices.filter((i) => edits[i].mode !== "insert");
+    const targets = replaceIndices.map((i) => {
       const edit = edits[i];
       return viewportRectToUserBounds(edit.viewportTransform, edit.bounds);
     });
-    const report = removeTextInRegions(doc, page, targets);
+    const report = replaceIndices.length > 0
+      ? removeTextInRegions(doc, page, targets)
+      : { supported: true, removedOps: 0, removed: [], reason: undefined };
     removedOpsTotal += report.removedOps;
-    removalByPage.set(pageNumber, { report, indices });
+    removalByPage.set(pageNumber, {
+      indices,
+      removed: new Map(replaceIndices.map((index, k) => [index, report.removed[k]])),
+      supported: report.supported,
+      reason: report.reason,
+    });
   }
 
-  for (const [pageNumber, { report, indices }] of removalByPage.entries()) {
+  for (const [pageNumber, removal] of removalByPage.entries()) {
+    const { indices } = removal;
     const page = pages[pageNumber];
     if (!page) {
       for (const i of indices) {
@@ -158,11 +216,12 @@ export async function applyTextEdits(
     for (let k = 0; k < indices.length; k++) {
       const editIndex = indices[k];
       const edit = edits[editIndex];
-      const objectRemoved = report.supported && report.removed[k];
-      let mode: TextEditResult["mode"] = objectRemoved ? "object" : "cover";
+      const inserting = edit.mode === "insert";
+      const objectRemoved = !inserting && removal.supported && removal.removed.get(editIndex);
+      let mode: TextEditResult["mode"] = inserting ? "insert" : objectRemoved ? "object" : "cover";
       const messages: string[] = [];
-      if (!objectRemoved) {
-        if (!report.supported && report.reason) messages.push(`对象级移除不可用（${report.reason}），已回退为背景覆盖`);
+      if (!inserting && !objectRemoved) {
+        if (!removal.supported && removal.reason) messages.push(`对象级移除不可用（${removal.reason}），已回退为背景覆盖`);
         else messages.push("未能完整移除原文字算子，已回退为背景覆盖");
         // Draw cover rectangle in visible coords mapped to user-space axis-aligned rect
         const vx0 = edit.bounds.x0;
@@ -203,7 +262,7 @@ export async function applyTextEdits(
       }
 
       try {
-        const font = await getFont(edit.fontKey);
+        const { font, source: fontSource } = await getFont(edit);
         let size = edit.customFontSize && edit.customFontSize > 0 ? edit.customFontSize : edit.fontSize;
         const availWidth = Math.max(4, edit.bounds.x1 - edit.bounds.x0);
         let lines: string[];
@@ -264,6 +323,8 @@ export async function applyTextEdits(
           message: messages.join(" · ") || undefined,
           lines: drawLines,
           fontSize: Math.round(size * 100) / 100,
+          fontName: font.name,
+          fontSource,
         };
       } catch (error) {
         if (error instanceof AppError) throw error;

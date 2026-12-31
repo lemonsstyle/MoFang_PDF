@@ -100,6 +100,8 @@ export interface PageTextItem {
   height: number;
   fontSize: number;
   fontName: string;
+  hasEOL?: boolean;
+  direction?: "ltr" | "rtl";
 }
 
 export interface PageTextData {
@@ -122,10 +124,33 @@ export interface TextBounds {
   y1: number;
 }
 
+export type StandardFontName =
+  | "Helvetica"
+  | "Helvetica-Bold"
+  | "Helvetica-Oblique"
+  | "Helvetica-BoldOblique"
+  | "Times-Roman"
+  | "Times-Bold"
+  | "Times-Italic"
+  | "Times-BoldItalic"
+  | "Courier"
+  | "Courier-Bold"
+  | "Courier-Oblique"
+  | "Courier-BoldOblique"
+  | "Symbol"
+  | "ZapfDingbats";
+
+export interface EmbeddedFontData {
+  bytes: Uint8Array;
+  baseFont: string;
+}
+
 export interface TextStyleInfo {
   baseFont: string;
   flags: number;
   bold: boolean;
   italic: boolean;
   serif: boolean;
+  standardFont?: StandardFontName;
+  embeddedFontId?: string;
 }

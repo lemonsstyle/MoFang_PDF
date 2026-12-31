@@ -1,4 +1,11 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type MouseEvent as ReactMouseEvent,
+  type PointerEvent as ReactPointerEvent,
+} from "react";
 import { Link } from "react-router-dom";
 import {
   ArrowRight,
@@ -12,6 +19,7 @@ import {
   Maximize2,
   MousePointer2,
   Pencil,
+  Plus,
   Sparkles,
   Trash2,
   TriangleAlert,
@@ -30,8 +38,8 @@ import { ColorField, Field, Segmented, Toggle, cn } from "../components/ui";
 import { convertCall, extractText } from "../lib/backends";
 import { hexToRgb, rgbUnit, sampleSegmentColors, type RawBitmap } from "../lib/colorSample";
 import { isPdfFile } from "../lib/fileKinds";
-import type { PageTextData, TextBounds, TextStyleInfo } from "../lib/types";
-import { buildLineSegments } from "../engine/textLayout";
+import type { EmbeddedFontData, PageTextData, StandardFontName, TextBounds, TextStyleInfo } from "../lib/types";
+import { buildLineSegments, type TextLineSegment } from "../engine/textLayout";
 import type { TextEditFontKey, TextEditSpec } from "../engine/textEdit";
 import { FONT_LABELS } from "../engine/fonts";
 import { submitTool } from "../store/jobs";
@@ -42,6 +50,7 @@ import { TOOL_BY_ID, type ToolDef } from "./registry";
 
 interface EditState {
   id: string;
+  mode: "replace" | "insert";
   pageNumber: number;
   segmentIndex: number;
   bounds: TextBounds;
@@ -51,6 +60,9 @@ interface EditState {
   fontSize: number;
   newText: string;
   fontKey: TextEditFontKey;
+  standardFont?: StandardFontName;
+  embeddedFontId?: string;
+  useOriginalFont: boolean;
   originalFontGuess: TextEditFontKey;
   originalFontLabel: string;
   lowContrast: boolean;
@@ -64,7 +76,15 @@ interface EditState {
 
 const FONT_KEYS = Object.keys(FONT_LABELS) as TextEditFontKey[];
 
-function cssFontFamily(key: TextEditFontKey): string {
+function embeddedFontFamily(id: string): string {
+  return `Mofang Embedded ${id}`;
+}
+
+function cssFontFamily(key: TextEditFontKey, standardFont?: StandardFontName, embeddedFontId?: string): string {
+  if (embeddedFontId) return `"${embeddedFontFamily(embeddedFontId)}", ${cssFontFamily(key, standardFont)}`;
+  if (standardFont?.startsWith("Times")) return '"Times New Roman", Times, serif';
+  if (standardFont?.startsWith("Courier")) return '"Courier New", Courier, monospace';
+  if (standardFont?.startsWith("Helvetica")) return 'Helvetica, Arial, sans-serif';
   return key.startsWith("serif")
     ? '"Mofang Serif", "Noto Serif CJK SC", "Songti SC", "SimSun", serif'
     : '"Mofang Sans", "PingFang SC", "Noto Sans CJK SC", "Microsoft YaHei", sans-serif';
@@ -83,6 +103,25 @@ function describeOriginalFont(style: TextStyleInfo): string {
   if (cn) return cn;
   if (clean) return clean;
   return style.serif ? "宋体类" : "黑体类";
+}
+
+function resolveFontGuess(
+  pageData: PageTextData,
+  seg: TextLineSegment,
+  originalStyle: TextStyleInfo | null,
+): { originalFontGuess: TextEditFontKey; originalFontLabel: string } {
+  const family = `${pageData.styles[seg.fontName]?.fontFamily || ""} ${seg.fontName}`.toLowerCase();
+  const isSansFamily = /sans|helvetica|arial|inter|roboto|pingfang|yahei|gothic/.test(family);
+  const fallbackSerif = !isSansFamily && /serif|times|song|ming|simsun|georgia|book|kai/.test(family);
+  const isSerif = originalStyle ? originalStyle.serif : fallbackSerif;
+  const isBold = originalStyle ? originalStyle.bold : seg.bold;
+  const originalFontLabel = originalStyle
+    ? describeOriginalFont(originalStyle)
+    : isSerif ? "宋体类" : "黑体类";
+  const originalFontGuess: TextEditFontKey = isSerif
+    ? isBold ? "serif-bold" : "serif"
+    : isBold ? "sans-bold" : "sans";
+  return { originalFontGuess, originalFontLabel };
 }
 
 let measureCtx: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D | null = null;
@@ -117,6 +156,7 @@ function EditTextStudio({ tool }: { tool: ToolDef }) {
   const [edits, setEdits] = useState<EditState[]>([]);
   const [draft, setDraft] = useState<EditState | null>(null);
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
+  const [interactionMode, setInteractionMode] = useState<"replace" | "insert">("replace");
   const [samplingKey, setSamplingKey] = useState<string | null>(null);
   const [confirmReset, setConfirmReset] = useState(false);
   const [zoom, setZoom] = useState(1);
@@ -127,8 +167,20 @@ function EditTextStudio({ tool }: { tool: ToolDef }) {
   const viewerRef = useRef<HTMLDivElement>(null);
   const rawCacheRef = useRef<Map<number, RawBitmap>>(new Map());
   const sampleRequestRef = useRef(0);
+  const insertCounterRef = useRef(0);
+  const suppressClickRef = useRef(false);
+  const dragRef = useRef<{
+    id: string;
+    startX: number;
+    startY: number;
+    bounds: TextBounds;
+    anchorX: number;
+    baselineY: number;
+  } | null>(null);
   const styleMapRef = useRef<Map<string, TextStyleInfo> | null>(null);
   const stylePromiseRef = useRef<Promise<Map<string, TextStyleInfo>> | null>(null);
+  const originalFontsRef = useRef<Record<string, EmbeddedFontData>>({});
+  const originalFontFacesRef = useRef<FontFace[]>([]);
   const { session, error: sessionError } = usePdfSession(bytes);
 
   const linesByPage = useMemo(
@@ -142,6 +194,7 @@ function EditTextStudio({ tool }: { tool: ToolDef }) {
     ? editMap.get(selectedKey) || (draft && draft.id === selectedKey ? draft : null)
     : null;
   const isDraft = !!selectedEdit && !editMap.has(selectedEdit.id);
+  const actionableEditCount = edits.filter((edit) => edit.mode !== "insert" || edit.newText.trim()).length;
 
   useEffect(() => {
     rawCacheRef.current.clear();
@@ -165,6 +218,15 @@ function EditTextStudio({ tool }: { tool: ToolDef }) {
     };
   }, []);
 
+  const clearOriginalFontFaces = () => {
+    for (const face of originalFontFacesRef.current) document.fonts.delete(face);
+    originalFontFacesRef.current = [];
+  };
+
+  useEffect(() => () => {
+    for (const face of originalFontFacesRef.current) document.fonts.delete(face);
+  }, []);
+
   const loadFile = async (file: File) => {
     if (!isPdfFile(file)) {
       toast({ kind: "info", title: "需要 PDF 文件" });
@@ -182,7 +244,9 @@ function EditTextStudio({ tool }: { tool: ToolDef }) {
       setEdits([]);
       setDraft(null);
       setSelectedKey(null);
+      setInteractionMode("replace");
       setSamplingKey(null);
+      insertCounterRef.current = 0;
       sampleRequestRef.current += 1;
       setOutName("{name}-已编辑");
     } catch (err) {
@@ -213,6 +277,8 @@ function EditTextStudio({ tool }: { tool: ToolDef }) {
     setTextPages(null);
     styleMapRef.current = null;
     stylePromiseRef.current = null;
+    originalFontsRef.current = {};
+    clearOriginalFontFaces();
     extractText(bytes)
       .then((pages) => {
         if (cancelled) return;
@@ -236,11 +302,24 @@ function EditTextStudio({ tool }: { tool: ToolDef }) {
         });
         if (targets.length > 0) {
           const copy = bytes.slice();
-          stylePromiseRef.current = convertCall<{ styles: (TextStyleInfo | null)[] }>(
+          stylePromiseRef.current = convertCall<{
+            styles: (TextStyleInfo | null)[];
+            embeddedFonts?: Record<string, EmbeddedFontData>;
+          }>(
             "textEdit.inspectStyles",
             { bytes: copy.buffer, targets },
           )
             .then((result) => {
+              originalFontsRef.current = result.embeddedFonts || {};
+              for (const [id, data] of Object.entries(originalFontsRef.current)) {
+                const face = new FontFace(embeddedFontFamily(id), data.bytes.slice().buffer);
+                void face.load().then(() => {
+                  if (cancelled) return;
+                  document.fonts.add(face);
+                  originalFontFacesRef.current.push(face);
+                  setFontsTick((tick) => tick + 1);
+                }).catch(() => {});
+              }
               const map = new Map<string, TextStyleInfo>();
               let cursor = 0;
               lineGroups.forEach((segments, pageIndex) => {
@@ -350,25 +429,10 @@ function EditTextStudio({ tool }: { tool: ToolDef }) {
       const bgRgb = hexToRgb(colors.backgroundHex);
       const lowContrast =
         Math.abs(textRgb.r - bgRgb.r) + Math.abs(textRgb.g - bgRgb.g) + Math.abs(textRgb.b - bgRgb.b) < 60;
-      const family = `${pageData.styles[seg.fontName]?.fontFamily || ""} ${seg.fontName}`.toLowerCase();
-      const isSansFamily = /sans|helvetica|arial|inter|roboto|pingfang|yahei|gothic/.test(family);
-      const fallbackSerif = !isSansFamily && /serif|times|song|ming|simsun|georgia|book|kai/.test(family);
-      const isSerif = originalStyle ? originalStyle.serif : fallbackSerif;
-      const isBold = originalStyle ? originalStyle.bold : seg.bold;
-      const originalFontLabel = originalStyle
-        ? describeOriginalFont(originalStyle)
-        : isSerif
-          ? "宋体类"
-          : "黑体类";
-      const originalFontGuess: TextEditFontKey = isSerif
-        ? isBold
-          ? "serif-bold"
-          : "serif"
-        : isBold
-          ? "sans-bold"
-          : "sans";
+      const { originalFontGuess, originalFontLabel } = resolveFontGuess(pageData, seg, originalStyle);
       const nextDraft: EditState = {
         id: key,
+        mode: "replace",
         pageNumber: currentPage,
         segmentIndex: segIndex,
         bounds: { x0: seg.x0, y0: seg.yTop, x1: seg.x1, y1: seg.yBottom },
@@ -378,6 +442,9 @@ function EditTextStudio({ tool }: { tool: ToolDef }) {
         fontSize: seg.fontSize || 12,
         newText: seg.text,
         fontKey: originalFontGuess,
+        standardFont: originalStyle?.standardFont,
+        embeddedFontId: originalStyle?.embeddedFontId,
+        useOriginalFont: !!(originalStyle?.embeddedFontId || originalStyle?.standardFont),
         originalFontGuess,
         originalFontLabel,
         lowContrast,
@@ -397,6 +464,95 @@ function EditTextStudio({ tool }: { tool: ToolDef }) {
     } finally {
       if (requestId === sampleRequestRef.current) setSamplingKey(null);
     }
+  };
+
+  const handleInsertAt = async (x: number, y: number) => {
+    if (!pageData || !session) return;
+    const requestId = ++sampleRequestRef.current;
+    const samplingId = `insert-sample:${currentPage}`;
+    setSamplingKey(samplingId);
+    try {
+      let nearest: { seg: TextLineSegment; index: number; distance: number } | null = null;
+      for (let index = 0; index < segments.length; index++) {
+        const seg = segments[index];
+        const dx = Math.max(seg.x0 - x, 0, x - seg.x1);
+        const dy = Math.max(seg.yTop - y, 0, y - seg.yBottom);
+        const distance = dx * dx + dy * dy;
+        if (!nearest || distance < nearest.distance) nearest = { seg, index, distance };
+      }
+      const raw = await getRawPage(currentPage);
+      if (requestId !== sampleRequestRef.current) return;
+      let originalStyle: TextStyleInfo | null = null;
+      if (nearest) {
+        let styleMap = styleMapRef.current;
+        if (!styleMap && stylePromiseRef.current) styleMap = await stylePromiseRef.current;
+        if (requestId !== sampleRequestRef.current) return;
+        originalStyle = styleMap?.get(`${currentPage}:${nearest.index}`) ?? null;
+      }
+      const fontSize = nearest?.seg.fontSize || 12;
+      const guess = nearest
+        ? resolveFontGuess(pageData, nearest.seg, originalStyle)
+        : { originalFontGuess: "sans" as const, originalFontLabel: "黑体类" };
+      const colors = raw && nearest
+        ? sampleSegmentColors(raw, pageData, nearest.seg)
+        : { textHex: "#1a1815", backgroundHex: "#ffffff" };
+      const anchorX = Math.max(0, Math.min(x, Math.max(0, pageData.width - 48)));
+      const baselineY = Math.max(fontSize, Math.min(y, pageData.height - fontSize * 0.3));
+      const id = `insert:${currentPage}:${++insertCounterRef.current}`;
+      const nextDraft: EditState = {
+        id,
+        mode: "insert",
+        pageNumber: currentPage,
+        segmentIndex: -1,
+        bounds: {
+          x0: anchorX,
+          y0: baselineY - fontSize * 0.85,
+          x1: Math.min(pageData.width, anchorX + 220),
+          y1: baselineY + fontSize * 0.3,
+        },
+        anchorX,
+        baselineY,
+        originalText: "",
+        fontSize,
+        newText: "",
+        fontKey: guess.originalFontGuess,
+        standardFont: originalStyle?.standardFont,
+        embeddedFontId: originalStyle?.embeddedFontId,
+        useOriginalFont: !!(originalStyle?.embeddedFontId || originalStyle?.standardFont),
+        originalFontGuess: guess.originalFontGuess,
+        originalFontLabel: guess.originalFontLabel,
+        lowContrast: false,
+        customSize: "",
+        colorHex: colors.textHex,
+        coverColorHex: colors.backgroundHex,
+        autoShrink: false,
+        wrap: true,
+        align: "left",
+      };
+      setDraft(nextDraft);
+      setSelectedKey(id);
+    } catch (err) {
+      if (requestId === sampleRequestRef.current) {
+        toast({ kind: "error", title: "无法创建文字框", message: err instanceof Error ? err.message : "请重试" });
+      }
+    } finally {
+      if (requestId === sampleRequestRef.current) setSamplingKey(null);
+    }
+  };
+
+  const handleInsertPointer = (e: ReactMouseEvent<HTMLElement>) => {
+    const pageElement = e.currentTarget.closest("[data-edit-page]");
+    if (!pageElement) return;
+    const rect = pageElement.getBoundingClientRect();
+    void handleInsertAt((e.clientX - rect.left) / scaleX, (e.clientY - rect.top) / scaleX);
+  };
+
+  const changeInteractionMode = (mode: "replace" | "insert") => {
+    sampleRequestRef.current += 1;
+    setSamplingKey(null);
+    setSelectedKey(null);
+    setDraft(null);
+    setInteractionMode(mode);
   };
 
   const patchSelected = (patch: Partial<EditState>) => {
@@ -432,22 +588,75 @@ function EditTextStudio({ tool }: { tool: ToolDef }) {
     }
   };
 
+  const patchEditById = (id: string, patch: Partial<EditState>) => {
+    if (editMap.has(id)) setEdits((prev) => prev.map((edit) => edit.id === id ? { ...edit, ...patch } : edit));
+    else if (draft?.id === id) setDraft({ ...draft, ...patch });
+  };
+
+  const handleDragStart = (e: ReactPointerEvent<HTMLButtonElement>, edit: EditState) => {
+    if (edit.mode !== "insert" || e.button !== 0) return;
+    e.preventDefault();
+    e.stopPropagation();
+    e.currentTarget.setPointerCapture(e.pointerId);
+    dragRef.current = {
+      id: edit.id,
+      startX: e.clientX,
+      startY: e.clientY,
+      bounds: { ...edit.bounds },
+      anchorX: edit.anchorX,
+      baselineY: edit.baselineY,
+    };
+    suppressClickRef.current = false;
+    setSelectedKey(edit.id);
+  };
+
+  const handleDragMove = (e: ReactPointerEvent<HTMLButtonElement>) => {
+    const drag = dragRef.current;
+    if (!drag || !pageData) return;
+    const dx = (e.clientX - drag.startX) / scaleX;
+    const dy = (e.clientY - drag.startY) / scaleX;
+    if (Math.abs(dx) + Math.abs(dy) > 1) suppressClickRef.current = true;
+    const width = drag.bounds.x1 - drag.bounds.x0;
+    const topOffset = drag.baselineY - drag.bounds.y0;
+    const bottomOffset = drag.bounds.y1 - drag.baselineY;
+    const anchorX = Math.max(0, Math.min(pageData.width - 12, drag.anchorX + dx));
+    const baselineY = Math.max(topOffset, Math.min(pageData.height - bottomOffset, drag.baselineY + dy));
+    patchEditById(drag.id, {
+      anchorX,
+      baselineY,
+      bounds: {
+        x0: anchorX,
+        y0: baselineY - topOffset,
+        x1: Math.min(pageData.width, anchorX + width),
+        y1: baselineY + bottomOffset,
+      },
+    });
+  };
+
+  const handleDragEnd = (e: ReactPointerEvent<HTMLButtonElement>) => {
+    if (e.currentTarget.hasPointerCapture(e.pointerId)) e.currentTarget.releasePointerCapture(e.pointerId);
+    dragRef.current = null;
+  };
+
   const handleExport = () => {
-    if (!originalFile || !textPages || edits.length === 0) return;
-    const sorted = [...edits].sort(
-      (a, b) => a.pageNumber - b.pageNumber || a.segmentIndex - b.segmentIndex,
-    );
+    if (!originalFile || !textPages || !edits.some((edit) => edit.mode !== "insert" || edit.newText.trim())) return;
+    const sorted = edits
+      .filter((edit) => edit.mode !== "insert" || edit.newText.trim().length > 0)
+      .sort((a, b) => a.pageNumber - b.pageNumber || a.segmentIndex - b.segmentIndex);
     const payload: TextEditSpec[] = sorted.map((edit) => {
       const page = textPages[edit.pageNumber];
       const custom = edit.customSize.trim() ? Number(edit.customSize) : undefined;
       return {
         pageNumber: edit.pageNumber,
+        mode: edit.mode,
         bounds: edit.bounds,
         anchorX: edit.anchorX,
         baselineY: edit.baselineY,
         originalText: edit.originalText,
         newText: edit.newText,
         fontKey: edit.fontKey,
+        standardFont: edit.useOriginalFont ? edit.standardFont : undefined,
+        embeddedFontId: edit.useOriginalFont ? edit.embeddedFontId : undefined,
         fontSize: edit.fontSize,
         customFontSize: custom && Number.isFinite(custom) && custom > 0 ? custom : undefined,
         color: rgbUnit(edit.colorHex, { r: 0.1, g: 0.1, b: 0.1 }),
@@ -465,7 +674,11 @@ function EditTextStudio({ tool }: { tool: ToolDef }) {
       toolId: tool.id,
       toolName: tool.name,
       files: [originalFile],
-      config: { edits: payload, outName: outName.trim() || "{name}-已编辑" },
+      config: {
+        edits: payload,
+        originalFonts: originalFontsRef.current,
+        outName: outName.trim() || "{name}-已编辑",
+      },
       run: tool.run,
     });
     useUiStore.getState().setJobsOpen(true);
@@ -479,9 +692,13 @@ function EditTextStudio({ tool }: { tool: ToolDef }) {
     setEdits([]);
     setDraft(null);
     setSelectedKey(null);
+    setInteractionMode("replace");
     setSamplingKey(null);
+    insertCounterRef.current = 0;
     styleMapRef.current = null;
     stylePromiseRef.current = null;
+    originalFontsRef.current = {};
+    clearOriginalFontFaces();
     setConfirmReset(false);
     setError(null);
     setTextError(null);
@@ -537,7 +754,7 @@ function EditTextStudio({ tool }: { tool: ToolDef }) {
     );
   }
 
-  if (noTextLayer) {
+  if (noTextLayer && interactionMode === "replace") {
     return (
       <div className="space-y-4">
         <div className="panel p-6">
@@ -555,6 +772,9 @@ function EditTextStudio({ tool }: { tool: ToolDef }) {
                 <Link to="/tool/ocr" className="btn btn-primary btn-sm">
                   使用 OCR 识别
                 </Link>
+                <button type="button" className="btn btn-sm btn-quiet" onClick={() => setInteractionMode("insert")}>
+                  <Plus className="h-3.5 w-3.5" /> 直接插入文字
+                </button>
                 <button type="button" className="btn btn-sm btn-quiet" onClick={resetProject}>
                   重新选择文件
                 </button>
@@ -566,11 +786,137 @@ function EditTextStudio({ tool }: { tool: ToolDef }) {
     );
   }
 
+  const renderEditPreview = (edit: EditState) => {
+    const key = edit.id;
+    const left = edit.bounds.x0 * scaleX;
+    const top = edit.bounds.y0 * scaleX;
+    const width = Math.max(6, (edit.bounds.x1 - edit.bounds.x0) * scaleX);
+    const height = Math.max(8, (edit.bounds.y1 - edit.bounds.y0) * scaleX);
+    const selected = selectedKey === key;
+    const baseFontSize = (edit.customSize.trim() ? Number(edit.customSize) || edit.fontSize : edit.fontSize) * scaleX;
+    const activeStandard = edit.useOriginalFont ? edit.standardFont : undefined;
+    const activeEmbedded = edit.useOriginalFont ? edit.embeddedFontId : undefined;
+    const weight = activeStandard
+      ? /Bold/.test(activeStandard) ? 700 : 400
+      : edit.fontKey.endsWith("bold") ? 700 : 400;
+    const italic = !!activeStandard && /Italic|Oblique/.test(activeStandard);
+    const family = cssFontFamily(edit.fontKey, activeStandard, activeEmbedded);
+    let previewFontSize = Math.max(5, baseFontSize);
+    if (!edit.wrap && edit.autoShrink && edit.newText) {
+      const natural = measureTextWidth(edit.newText, `${italic ? "italic " : ""}${weight} ${Math.max(5, baseFontSize)}px ${family}`);
+      if (natural > width && natural > 0) previewFontSize = Math.max(4, (Math.max(5, baseFontSize) * width) / natural);
+    }
+    const title = edit.mode === "insert" ? `新增文字：${edit.newText || "空白"}` : `正在编辑：${edit.originalText}`;
+    return (
+      <button
+        key={key}
+        type="button"
+        data-testid={edit.mode === "insert" ? "inserted-text" : undefined}
+        onClick={(e) => {
+          e.stopPropagation();
+          if (suppressClickRef.current) {
+            suppressClickRef.current = false;
+            return;
+          }
+          if (interactionMode === "insert") {
+            handleInsertPointer(e);
+            return;
+          }
+          sampleRequestRef.current += 1;
+          setSamplingKey(null);
+          setDraft(null);
+          setSelectedKey(key);
+        }}
+        onPointerDown={(e) => handleDragStart(e, edit)}
+        onPointerMove={handleDragMove}
+        onPointerUp={handleDragEnd}
+        onPointerCancel={handleDragEnd}
+        onKeyDown={(e) => {
+          if (edit.mode !== "insert" || !pageData || !["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(e.key)) return;
+          e.preventDefault();
+          const step = e.shiftKey ? 10 : 1;
+          const dx = e.key === "ArrowLeft" ? -step : e.key === "ArrowRight" ? step : 0;
+          const dy = e.key === "ArrowUp" ? -step : e.key === "ArrowDown" ? step : 0;
+          const topOffset = edit.baselineY - edit.bounds.y0;
+          const bottomOffset = edit.bounds.y1 - edit.baselineY;
+          const anchorX = Math.max(0, Math.min(pageData.width - 12, edit.anchorX + dx));
+          const baselineY = Math.max(topOffset, Math.min(pageData.height - bottomOffset, edit.baselineY + dy));
+          patchEditById(edit.id, {
+            anchorX,
+            baselineY,
+            bounds: {
+              x0: anchorX,
+              y0: baselineY - topOffset,
+              x1: Math.min(pageData.width, anchorX + (edit.bounds.x1 - edit.bounds.x0)),
+              y1: baselineY + bottomOffset,
+            },
+          });
+        }}
+        className={cn(
+          "absolute block text-left",
+          edit.mode === "insert" ? "cursor-move" : "cursor-text",
+          selected ? "z-20 shadow-[0_0_0_1.5px_var(--c-accent)]" : "z-10 hover:shadow-[0_0_0_1px_rgba(46,107,87,0.55)]",
+        )}
+        style={{
+          left,
+          top,
+          width: edit.wrap ? width : "max-content",
+          minWidth: width,
+          minHeight: height,
+          backgroundColor: edit.mode === "insert" ? "transparent" : edit.coverColorHex,
+        }}
+        title={title}
+        aria-label={title}
+      >
+        {edit.newText ? (
+          <span
+            className="block"
+            style={{
+              color: edit.colorHex,
+              fontFamily: family,
+              fontWeight: weight,
+              fontStyle: italic ? "italic" : "normal",
+              fontSize: `${previewFontSize}px`,
+              lineHeight: 1.28,
+              whiteSpace: edit.wrap ? "pre-wrap" : "nowrap",
+              wordBreak: edit.wrap ? "break-word" : "normal",
+              textAlign: edit.align,
+              width: "100%",
+              overflow: "visible",
+            }}
+          >
+            {edit.newText}
+          </span>
+        ) : (
+          <span className={cn("flex h-full items-center justify-center text-[0.55rem]", edit.mode === "insert" ? "text-accent" : "text-danger/80")}>
+            {edit.mode === "insert" ? "（输入文字）" : "（将删除原文）"}
+          </span>
+        )}
+        {selected ? (
+          <span className="absolute -right-1.5 -top-1.5 flex h-4 w-4 items-center justify-center rounded-full bg-accent text-accentink shadow" aria-hidden>
+            <Pencil className="h-2.5 w-2.5" />
+          </span>
+        ) : null}
+      </button>
+    );
+  };
+
   return (
-    <div className="flex min-h-0 flex-col gap-3 lg:h-full">
-      <div className="grid gap-4 lg:min-h-0 lg:flex-1 lg:grid-cols-[300px_minmax(0,1fr)_310px]">
+    <div className="text-edit-studio flex min-h-0 flex-col gap-3 lg:h-full">
+      <div className="grid gap-4 lg:min-h-0 lg:flex-1 lg:grid-cols-[290px_minmax(0,1fr)_290px]">
         {/* Editor panel */}
-        <div className="panel order-2 min-h-0 overflow-y-auto p-4 lg:order-1">
+        <div className="editor-panel panel order-2 min-h-0 overflow-y-auto p-4 lg:order-1">
+            <div className="mb-3">
+              <Segmented
+                block
+                value={interactionMode}
+                onChange={changeInteractionMode}
+                options={[
+                  { value: "replace", label: "修改文字" },
+                  { value: "insert", label: "插入文字" },
+                ]}
+              />
+            </div>
             {selectedEdit ? (
               <div className="space-y-3">
                 <div className="flex items-center justify-between">
@@ -578,33 +924,52 @@ function EditTextStudio({ tool }: { tool: ToolDef }) {
                     <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-accent/10 text-accent">
                       <Type className="h-3.5 w-3.5" />
                     </span>
-                    <div className="text-[0.84rem] font-semibold text-ink">编辑第 {selectedEdit.pageNumber + 1} 页文字</div>
+                    <div className="text-[0.84rem] font-semibold text-ink">
+                      {selectedEdit.mode === "insert" ? "插入到第" : "编辑第"} {selectedEdit.pageNumber + 1} 页文字
+                    </div>
                   </div>
                   <button type="button" className="btn btn-icon btn-sm btn-ghost" onClick={deselect} aria-label="关闭编辑面板">
                     <X className="h-3.5 w-3.5" />
                   </button>
                 </div>
 
-                <div className="truncate text-[0.72rem] text-muted" title={selectedEdit.originalText}>
-                  原文：{selectedEdit.originalText}
-                </div>
+                {selectedEdit.mode === "replace" ? (
+                  <div className="original-text-row truncate text-[0.72rem] text-muted" title={selectedEdit.originalText}>
+                    原文：{selectedEdit.originalText}
+                  </div>
+                ) : null}
 
-                <Field label="替换为">
+                <Field label={selectedEdit.mode === "insert" ? "文字内容" : "替换为"}>
                   <textarea
                     className="textarea !min-h-[52px] !text-[0.78rem]"
                     rows={2}
+                    autoFocus={selectedEdit.mode === "insert"}
                     value={selectedEdit.newText}
                     onChange={(e) => patchSelected({ newText: e.target.value })}
-                    placeholder="输入新文字，留空则删除"
+                    onKeyDown={(e) => {
+                      if (selectedEdit.mode !== "insert") return;
+                      if (e.key === "Escape" || ((e.metaKey || e.ctrlKey) && e.key === "Enter")) {
+                        e.preventDefault();
+                        deselect();
+                        setInteractionMode("replace");
+                      }
+                    }}
+                    placeholder={selectedEdit.mode === "insert" ? "输入要插入的文字" : "输入新文字，留空则删除"}
                   />
                 </Field>
 
-                <Field label="字体" hint={`原字体：${selectedEdit.originalFontLabel || FONT_LABELS[selectedEdit.originalFontGuess]}`}>
+                <Field label="字体" hint={`${selectedEdit.mode === "insert" ? "附近文字" : "原字体"}：${selectedEdit.originalFontLabel || FONT_LABELS[selectedEdit.originalFontGuess]}`}>
                   <select
                     className="select"
-                    value={selectedEdit.fontKey}
-                    onChange={(e) => patchSelected({ fontKey: e.target.value as TextEditFontKey })}
+                    value={selectedEdit.useOriginalFont && (selectedEdit.standardFont || selectedEdit.embeddedFontId) ? "original" : selectedEdit.fontKey}
+                    onChange={(e) => {
+                      if (e.target.value === "original") patchSelected({ useOriginalFont: true });
+                      else patchSelected({ fontKey: e.target.value as TextEditFontKey, useOriginalFont: false });
+                    }}
                   >
+                    {selectedEdit.standardFont || selectedEdit.embeddedFontId ? (
+                      <option value="original">原字体 · {selectedEdit.standardFont || selectedEdit.originalFontLabel}</option>
+                    ) : null}
                     {FONT_KEYS.map((key) => (
                       <option key={key} value={key}>
                         {FONT_LABELS[key]}
@@ -620,7 +985,7 @@ function EditTextStudio({ tool }: { tool: ToolDef }) {
                   </div>
                 ) : null}
 
-                <div className="space-y-2.5 rounded-lg border border-line bg-paper2/60 p-2.5">
+                <div className="editor-options space-y-2.5 rounded-lg border border-line bg-paper2/60 p-2.5">
                   <div className="grid grid-cols-2 gap-3">
                     <Field label="字号覆盖">
                       <input
@@ -648,11 +1013,12 @@ function EditTextStudio({ tool }: { tool: ToolDef }) {
                     </Field>
                   </div>
 
-                  <div className="space-y-2">
+                  <div className="toggle-grid space-y-2">
                     <Toggle
                       checked={selectedEdit.autoShrink}
                       onChange={(autoShrink) => patchSelected({ autoShrink })}
-                      label="超出时缩小字号"
+                      label="缩小适应"
+                      ariaLabel="超出时缩小字号"
                     />
                     <Toggle
                       checked={selectedEdit.wrap}
@@ -661,31 +1027,36 @@ function EditTextStudio({ tool }: { tool: ToolDef }) {
                     />
                   </div>
 
-                  <ColorField
-                    label="文字颜色"
-                    value={selectedEdit.colorHex}
-                    onChange={(colorHex) => patchSelected({ colorHex })}
-                  />
-                  <ColorField
-                    label="遮盖色"
-                    value={selectedEdit.coverColorHex}
-                    onChange={(coverColorHex) => patchSelected({ coverColorHex })}
-                  />
+                  <div className={cn("color-grid gap-2", selectedEdit.mode === "replace" && "grid grid-cols-2")}>
+                    <ColorField
+                      label="文字颜色"
+                      value={selectedEdit.colorHex}
+                      onChange={(colorHex) => patchSelected({ colorHex })}
+                    />
+                    {selectedEdit.mode === "replace" ? (
+                      <ColorField
+                        label="遮盖色"
+                        value={selectedEdit.coverColorHex}
+                        onChange={(coverColorHex) => patchSelected({ coverColorHex })}
+                      />
+                    ) : null}
+                  </div>
                 </div>
 
                 {isDraft ? (
                   <div className="border-t border-line pt-2.5">
-                    <button type="button" className="btn btn-sm btn-quiet btn-block" onClick={deselect}>
+                    <button type="button" className="btn btn-sm btn-quiet btn-block" onClick={() => { deselect(); setInteractionMode("replace"); }}>
                       取消
                     </button>
                   </div>
                 ) : (
                   <div className="flex items-center gap-2 border-t border-line pt-2.5">
-                    <button type="button" className="btn btn-sm btn-primary flex-1" onClick={deselect}>
+                    <button type="button" className="btn btn-sm btn-primary flex-1" onClick={() => { deselect(); setInteractionMode("replace"); }}>
                       <Check className="h-3.5 w-3.5" /> 完成
                     </button>
                     <button type="button" className="btn btn-sm btn-quiet" onClick={() => removeEdit(selectedEdit.id)}>
-                      <Undo2 className="h-3.5 w-3.5" /> 还原原文
+                      {selectedEdit.mode === "insert" ? <Trash2 className="h-3.5 w-3.5" /> : <Undo2 className="h-3.5 w-3.5" />}
+                      {selectedEdit.mode === "insert" ? "删除" : "还原原文"}
                     </button>
                   </div>
                 )}
@@ -694,12 +1065,16 @@ function EditTextStudio({ tool }: { tool: ToolDef }) {
               <div className="space-y-3">
                 <div className="flex items-center gap-2">
                   <span className="flex h-7 w-7 items-center justify-center rounded-lg border border-line bg-paper2 text-accent">
-                    <MousePointer2 className="h-3.5 w-3.5" />
+                    {interactionMode === "insert" ? <Plus className="h-3.5 w-3.5" /> : <MousePointer2 className="h-3.5 w-3.5" />}
                   </span>
-                  <div className="text-[0.82rem] font-semibold text-ink">选择要修改的文字</div>
+                  <div className="text-[0.82rem] font-semibold text-ink">
+                    {interactionMode === "insert" ? "点击页面插入文字" : "选择要修改的文字"}
+                  </div>
                 </div>
                 <p className="text-[0.74rem] leading-relaxed text-muted">
-                  点击页面中的任意一行文字开始修改。
+                  {interactionMode === "insert"
+                    ? "自动继承附近文字样式；插入后可拖动，方向键微调。"
+                    : "点击页面中的任意一行文字开始修改。"}
                 </p>
                 {samplingKey ? (
                   <div className="flex items-center gap-2 text-[0.72rem] text-muted">
@@ -745,7 +1120,7 @@ function EditTextStudio({ tool }: { tool: ToolDef }) {
 
           {pageData && pageData.items.length === 0 ? (
             <div className="border-b border-line bg-warnsoft px-4 py-2 text-[0.72rem] text-warn">
-              第 {currentPage + 1} 页没有文字层（可能是扫描页），无法在这页上改字。
+              第 {currentPage + 1} 页没有文字层（可能是扫描页），不能修改原文，但仍可插入文字。
             </div>
           ) : null}
 
@@ -753,7 +1128,11 @@ function EditTextStudio({ tool }: { tool: ToolDef }) {
             {pageData ? (
               <div className="mx-auto" style={{ width: displayWidth }}>
                 <div
-                  className="relative overflow-hidden rounded-md border border-line bg-panel shadow-[0_18px_50px_-30px_rgba(0,0,0,0.45)]"
+                  data-edit-page
+                  className={cn(
+                    "relative overflow-hidden rounded-md border border-line bg-panel shadow-[0_18px_50px_-30px_rgba(0,0,0,0.45)]",
+                    interactionMode === "insert" && "cursor-crosshair",
+                  )}
                   style={{ width: displayWidth, height: pageHeightPx }}
                 >
                   <SessionPageImage
@@ -770,7 +1149,9 @@ function EditTextStudio({ tool }: { tool: ToolDef }) {
                   <div
                     className="absolute inset-0"
                     onClick={(e) => {
-                      if (e.target === e.currentTarget) deselect();
+                      if (e.target !== e.currentTarget) return;
+                      if (interactionMode === "insert") handleInsertPointer(e);
+                      else deselect();
                     }}
                   >
                     {segments.map((seg, segIndex) => {
@@ -782,77 +1163,15 @@ function EditTextStudio({ tool }: { tool: ToolDef }) {
                       const height = Math.max(8, (seg.yBottom - seg.yTop) * scaleX);
                       const selected = selectedKey === key;
                       const isSampling = samplingKey === key;
-                      if (edit) {
-                        const baseFontSize = (edit.customSize.trim() ? Number(edit.customSize) || edit.fontSize : edit.fontSize) * scaleX;
-                        const weight = edit.fontKey.endsWith("bold") ? 700 : 400;
-                        const family = cssFontFamily(edit.fontKey);
-                        let previewFontSize = Math.max(5, baseFontSize);
-                        if (!edit.wrap && edit.autoShrink && edit.newText) {
-                          const natural = measureTextWidth(edit.newText, `${weight} ${Math.max(5, baseFontSize)}px ${family}`);
-                          if (natural > width && natural > 0) {
-                            previewFontSize = Math.max(4, (Math.max(5, baseFontSize) * width) / natural);
-                          }
-                        }
-                        return (
-                          <button
-                            key={key}
-                            type="button"
-                            onClick={() => {
-                              sampleRequestRef.current += 1;
-                              setSamplingKey(null);
-                              setDraft(null);
-                              setSelectedKey(key);
-                            }}
-                            className={cn(
-                              "absolute block cursor-text text-left",
-                              selected ? "z-20 shadow-[0_0_0_1.5px_var(--c-accent)]" : "z-10 hover:shadow-[0_0_0_1px_rgba(195,74,44,0.45)]",
-                            )}
-                            style={{
-                              left,
-                              top,
-                              width: edit.wrap ? width : "max-content",
-                              minWidth: width,
-                              minHeight: height,
-                              backgroundColor: edit.coverColorHex,
-                            }}
-                            title={`正在编辑：${edit.originalText}`}
-                          >
-                            {edit.newText ? (
-                              <span
-                                className="block"
-                                style={{
-                                  color: edit.colorHex,
-                                  fontFamily: family,
-                                  fontWeight: weight,
-                                  fontSize: `${previewFontSize}px`,
-                                  lineHeight: 1.2,
-                                  whiteSpace: edit.wrap ? "pre-wrap" : "nowrap",
-                                  wordBreak: edit.wrap ? "break-word" : "normal",
-                                  textAlign: edit.align,
-                                  width: "100%",
-                                  overflow: "visible",
-                                }}
-                              >
-                                {edit.newText}
-                              </span>
-                            ) : (
-                              <span className="flex h-full items-center justify-center text-[0.55rem] text-danger/80">
-                                （将删除原文）
-                              </span>
-                            )}
-                            {selected ? (
-                              <span className="absolute -right-1.5 -top-1.5 flex h-4 w-4 items-center justify-center rounded-full bg-accent text-accentink shadow" aria-hidden>
-                                <Pencil className="h-2.5 w-2.5" />
-                              </span>
-                            ) : null}
-                          </button>
-                        );
-                      }
+                      if (edit) return renderEditPreview(edit);
                       return (
                         <button
                           key={key}
                           type="button"
-                          onClick={() => void handleSelectSegment(segIndex)}
+                          onClick={(e) => {
+                            if (interactionMode === "insert") handleInsertPointer(e);
+                            else void handleSelectSegment(segIndex);
+                          }}
                           className={cn(
                             "absolute rounded-[2px] transition-colors",
                             selected
@@ -871,6 +1190,12 @@ function EditTextStudio({ tool }: { tool: ToolDef }) {
                         </button>
                       );
                     })}
+                    {edits
+                      .filter((edit) => edit.mode === "insert" && edit.pageNumber === currentPage)
+                      .map(renderEditPreview)}
+                    {draft?.mode === "insert" && draft.pageNumber === currentPage && !editMap.has(draft.id)
+                      ? renderEditPreview(draft)
+                      : null}
                   </div>
                 </div>
               </div>
@@ -940,11 +1265,13 @@ function EditTextStudio({ tool }: { tool: ToolDef }) {
                   >
                     <div className="flex items-center gap-1.5">
                       <span className="rounded bg-paper2 px-1.5 py-0.5 font-mono text-[0.58rem] text-muted">P{edit.pageNumber + 1}</span>
-                      <span className="truncate text-[0.72rem] text-ink2 line-through decoration-faint/70">{edit.originalText}</span>
+                      <span className={cn("truncate text-[0.72rem] text-ink2", edit.mode === "replace" && "line-through decoration-faint/70")}>
+                        {edit.mode === "insert" ? "新增文字" : edit.originalText}
+                      </span>
                     </div>
                     <div className="mt-0.5 flex items-center gap-1 text-[0.72rem] text-ink">
                       <ArrowRight className="h-3 w-3 shrink-0 text-faint" />
-                      <span className="truncate">{edit.newText || "（删除原文）"}</span>
+                      <span className="truncate">{edit.newText || (edit.mode === "insert" ? "（空白文字框）" : "（删除原文）")}</span>
                     </div>
                   </button>
                   <button
@@ -995,11 +1322,11 @@ function EditTextStudio({ tool }: { tool: ToolDef }) {
           type="button"
           className="btn btn-primary"
           onClick={handleExport}
-          disabled={edits.length === 0 || samplingKey !== null}
-          title={edits.length === 0 ? "请先在页面上点选文字并修改" : "应用所有修改并导出"}
+          disabled={actionableEditCount === 0 || samplingKey !== null}
+          title={actionableEditCount === 0 ? "请先修改或插入文字" : "应用所有修改并导出"}
         >
           <Zap className="h-4 w-4" />
-          {edits.length === 0 ? "先点选文字进行修改" : `生成修改后的 PDF（${edits.length} 项）`}
+          {actionableEditCount === 0 ? "先修改或插入文字" : `生成修改后的 PDF（${actionableEditCount} 项）`}
         </button>
       </div>
 
