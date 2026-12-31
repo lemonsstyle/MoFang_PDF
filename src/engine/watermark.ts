@@ -53,7 +53,7 @@ export async function addWatermark(
     const hasNonLatin = /[^\u0000-\u00ff]/.test(text);
     if (options.fontBytes) {
       doc.registerFontkit(fontkit);
-      font = await doc.embedFont(options.fontBytes, { subset: true });
+      font = await doc.embedFont(options.fontBytes, { subset: false });
     } else if (hasNonLatin) {
       throw new AppError("水印包含中文等非拉丁字符，需要加载内置中文字体。", "FONT_REQUIRED");
     } else {

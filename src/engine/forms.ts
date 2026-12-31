@@ -218,7 +218,7 @@ export async function applyFillAndSign(
     if (embeddedFonts.has(key)) return embeddedFonts.get(key)!;
     const bytes = fontBytes[key] || fontBytes.sans || fontBytes["sans-bold"];
     if (!bytes) throw new AppError("缺少可嵌入的字体资源。", "FONT_MISSING");
-    const font = await doc.embedFont(bytes, { subset: true });
+    const font = await doc.embedFont(bytes, { subset: false });
     embeddedFonts.set(key, font);
     return font;
   };

@@ -1,6 +1,7 @@
 import { expect, test } from "@playwright/test";
 import { readFileSync, statSync } from "node:fs";
-import { PDFDocument } from "pdf-lib";
+import { fileURLToPath } from "node:url";
+import { PDFDocument, PDFName, PDFRawStream } from "pdf-lib";
 import { downloadFirstJob, openTool, uploadFiles, waitForFirstJobDone } from "./utils";
 
 test.describe("交互工作室", () => {
@@ -168,6 +169,96 @@ test.describe("交互工作室", () => {
     expect(text).toContain("Inserted locally 本地插入");
     expect(text).toContain("Invoice Number: INV-2026-001");
     expect(text).toContain("Total Due: $1,280.50");
+  });
+
+  test("编辑文本：插入图片、拖动缩放并嵌入导出的 PDF", async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await openTool(page, "edit-text");
+    await uploadFiles(page, ["text-edit.pdf"]);
+    await expect(page.locator('button[title^="点击编辑："]').first()).toBeVisible({ timeout: 30_000 });
+    await page.getByRole("tab", { name: "插入图片" }).click();
+    await page.locator('input[accept*="image/webp"]').setInputFiles(fileURLToPath(new URL("../fixtures/photo-1.jpg", import.meta.url)));
+    const inserted = page.getByTestId("inserted-image");
+    await expect(inserted).toBeVisible();
+
+    const before = await inserted.boundingBox();
+    if (!before) throw new Error("inserted image not visible");
+    await page.mouse.move(before.x + before.width / 2, before.y + before.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(before.x + before.width / 2 + 30, before.y + before.height / 2 + 20, { steps: 5 });
+    await page.mouse.up();
+    const moved = await inserted.boundingBox();
+    if (!moved) throw new Error("inserted image moved out of view");
+    expect(moved.x).toBeGreaterThan(before.x + 15);
+    expect(moved.y).toBeGreaterThan(before.y + 10);
+
+    const handle = inserted.locator("[data-image-resize]");
+    const handleBox = await handle.boundingBox();
+    if (!handleBox) throw new Error("image resize handle not visible");
+    await page.mouse.move(handleBox.x + handleBox.width / 2, handleBox.y + handleBox.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(handleBox.x + handleBox.width / 2 + 40, handleBox.y + handleBox.height / 2 + 20, { steps: 5 });
+    await page.mouse.up();
+    const resized = await inserted.boundingBox();
+    if (!resized) throw new Error("resized image not visible");
+    expect(resized.width).toBeGreaterThan(moved.width + 20);
+
+    await page.getByRole("button", { name: /生成修改后的 PDF（1 项）/ }).click();
+    const article = await waitForFirstJobDone(page);
+    await expect(article).toContainText("1 项图片");
+    const { filePath } = await downloadFirstJob(page, "single");
+    const bytes = new Uint8Array(readFileSync(filePath));
+    const doc = await PDFDocument.load(bytes);
+    const embeddedImages = doc.context.enumerateIndirectObjects().filter(([, object]) =>
+      object instanceof PDFRawStream && object.dict.get(PDFName.of("Subtype")) === PDFName.of("Image")
+    );
+    expect(embeddedImages).toHaveLength(1);
+    const { pdfText } = await import("../unit/helpers");
+    const text = (await pdfText(bytes))[0];
+    expect(text).toContain("Invoice Number: INV-2026-001");
+    expect(text).toContain("Total Due: $1,280.50");
+  });
+
+  test("扫描件：当前编辑页直接 OCR，修改识别文字后导出 PDF", async ({ page }) => {
+    await openTool(page, "edit-text");
+    await uploadFiles(page, ["scanned-en.pdf"]);
+    await page.getByRole("button", { name: "OCR 识别并编辑", exact: true }).click();
+    const recognized = page.locator('button[title*="INVOICE"]');
+    await expect(recognized).toBeVisible({ timeout: 140_000 });
+    await recognized.click();
+    const textarea = page.locator("textarea");
+    await textarea.fill("INVOICE — UPDATED");
+    await page.getByRole("button", { name: /完成/ }).click();
+    await page.getByRole("button", { name: /生成修改后的 PDF（1 项）/ }).click();
+    const article = await waitForFirstJobDone(page, 140_000);
+    await expect(article).toContainText("已在原 PDF 上重写 1 行扫描文字");
+    const { filePath, suggestedName } = await downloadFirstJob(page, "single");
+    expect(suggestedName).toBe("scanned-en-已编辑.pdf");
+    const { pdfText } = await import("../unit/helpers");
+    const text = (await pdfText(new Uint8Array(readFileSync(filePath))))[0];
+    expect(text).toContain("INVOICE — UPDATED");
+  });
+
+  test("扫描件：OCR 页保留原文件并自动进入编辑，无需重复导入", async ({ page }) => {
+    await openTool(page, "ocr");
+    await uploadFiles(page, ["scanned-zh.pdf"]);
+    await page.getByRole("button", { name: "OCR 并在 PDF 中编辑" }).click();
+    await expect(page).toHaveURL(/\/tool\/edit-text/);
+    await expect(page.locator(".dropzone")).toHaveCount(0);
+    const recognized = page.locator('button[title*="20261230"]');
+    await expect(recognized).toBeVisible({ timeout: 140_000 });
+    await recognized.click();
+    await page.locator("textarea").fill("发票号码：20261231");
+    await page.getByRole("button", { name: /完成/ }).click();
+    await page.getByRole("button", { name: /生成修改后的 PDF（1 项）/ }).click();
+    const article = await waitForFirstJobDone(page, 140_000);
+    await expect(article).toContainText("扫描文字重写");
+    const { filePath, suggestedName } = await downloadFirstJob(page, "single");
+    expect(suggestedName).toBe("scanned-zh-已编辑.pdf");
+    const { pdfText } = await import("../unit/helpers");
+    const text = (await pdfText(new Uint8Array(readFileSync(filePath))))[0];
+    expect(text).toContain("发票号码：20261231");
+    expect(text).not.toContain("20261230");
   });
 
   test("填写与签名：填写表单、手写签名、放置文字并压平", async ({ page }) => {

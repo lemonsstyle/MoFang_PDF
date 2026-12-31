@@ -20,7 +20,7 @@ import { addPageNumbers, type PageNumberOptions } from "../engine/pageNumbers";
 import { assembleRasterPdf, imagesToPdf, type ImagesToPdfOptions, type ImageInput } from "../engine/imagesToPdf";
 import { compressImages, compressLossless } from "../engine/compress";
 import { buildXlsx, type XlsxSheet } from "../engine/xlsxWriter";
-import { applyTextEdits, type TextEditSpec } from "../engine/textEdit";
+import { applyTextEdits, type ImageEditSpec, type TextEditSpec } from "../engine/textEdit";
 import { removeTextInRegions, viewportRectToUserBounds } from "../engine/contentStream";
 import type { EmbeddedFontData, TextBounds, TextStyleInfo } from "../lib/types";
 import { applyFillAndSign, inspectForm, type FieldValue, type StampItem } from "../engine/forms";
@@ -245,6 +245,7 @@ serveWorker({
     edits: TextEditSpec[];
     fontKeys?: TextEditFontKey[];
     originalFonts?: Record<string, ArrayBuffer | Uint8Array>;
+    images?: (Omit<ImageEditSpec, "imageBytes"> & { imageBytes: ArrayBuffer | Uint8Array })[];
   }) => {
     const keys = new Set<TextEditFontKey>(payload.fontKeys || []);
     for (const edit of payload.edits) {
@@ -254,7 +255,8 @@ serveWorker({
     const originalFonts = Object.fromEntries(
       Object.entries(payload.originalFonts || {}).map(([id, bytes]) => [id, u8(bytes)]),
     );
-    return await applyTextEdits(u8(payload.bytes), payload.edits, fonts, originalFonts);
+    const images = (payload.images || []).map((image) => ({ ...image, imageBytes: u8(image.imageBytes) }));
+    return await applyTextEdits(u8(payload.bytes), payload.edits, fonts, originalFonts, images);
   },
 
   "forms.inspect": async (payload: { bytes: ArrayBuffer }) => {

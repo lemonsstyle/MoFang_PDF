@@ -1,15 +1,18 @@
 import { useState } from "react";
-import { Lock } from "lucide-react";
+import { useNavigate } from "react-router-dom";
+import { Lock, Sparkles } from "lucide-react";
 import { Dropzone } from "../components/Dropzone";
 import { SingleFileRow } from "../components/FileList";
 import { JobResults } from "../components/JobResults";
 import { AdvancedOptions, ConfigHeading, RunButton, ToolLayout } from "../components/ToolLayout";
 import { Field, RangeField, Segmented, Toggle } from "../components/ui";
 import { submitTool } from "../store/jobs";
+import { usePendingStore } from "../store/pending";
 import { TOOL_BY_ID } from "./registry";
 import { useStagedFiles } from "./useStagedFiles";
 
 export default function OcrTool() {
+  const navigate = useNavigate();
   const tool = TOOL_BY_ID.ocr;
   const { files, addFiles, removeFile, clearFiles } = useStagedFiles("pdf");
   const [langs, setLangs] = useState<"chi_sim+eng" | "eng" | "chi_sim">("chi_sim+eng");
@@ -35,6 +38,13 @@ export default function OcrTool() {
       run: tool.run,
     });
     clearFiles();
+  };
+
+  const editRecognizedPdf = () => {
+    if (files.length === 0) return;
+    usePendingStore.getState().setFiles(files);
+    clearFiles();
+    navigate("/tool/edit-text", { state: { autoOcr: true } });
   };
 
   return (
@@ -97,7 +107,11 @@ export default function OcrTool() {
     >
       <Dropzone kind="pdf" compact onFiles={addFiles} title="添加扫描件 PDF" />
       {files[0] ? <SingleFileRow file={files[0]} onRemove={() => removeFile(0)} /> : null}
-      <RunButton onClick={handleRun} disabled={files.length === 0} label="开始 OCR 识别" />
+      <button type="button" className="btn btn-primary btn-lg btn-block" onClick={editRecognizedPdf} disabled={files.length === 0}>
+        <Sparkles className="h-4 w-4" /> OCR 并在 PDF 中编辑
+      </button>
+      <div className="text-center text-[0.7rem] text-muted">保留当前文件，识别后直接点选扫描文字修改</div>
+      <RunButton onClick={handleRun} disabled={files.length === 0} label="开始 OCR 识别" hint="仅在需要 TXT / Word 文件时使用" variant="quiet" />
       <JobResults toolId="ocr" />
     </ToolLayout>
   );

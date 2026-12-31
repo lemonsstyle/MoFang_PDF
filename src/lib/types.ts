@@ -124,6 +124,19 @@ export interface TextBounds {
   y1: number;
 }
 
+export interface OcrLineData {
+  text: string;
+  confidence: number;
+  bbox: TextBounds;
+}
+
+export interface OcrPageResult {
+  pageNumber: number;
+  text: string;
+  confidence: number;
+  lines: OcrLineData[];
+}
+
 export type StandardFontName =
   | "Helvetica"
   | "Helvetica-Bold"

@@ -13,7 +13,7 @@
 - 完整源码：React 19 + TypeScript + Vite 8 + Tailwind CSS 4，纯静态 SPA。
 - 15 个工具（整理 3、转换 6、增强 4、编辑 2，见下表）。
 - 可直接部署的静态产物 `dist/`（含 Service Worker 预缓存清单与严格 CSP）。
-- 自动化验证：**35 个单元测试**（Vitest）+ **26 个 Playwright E2E 测试**（真实浏览器、真实下载、离线与网络审计）+ **浏览器插件版端到端验证**（加载解压扩展并跑通 4 条工具管线），全部通过。
+- 自动化验证：**39 个单元测试**（Vitest）+ **29 个 Playwright E2E 测试**（真实浏览器、真实下载、离线与网络审计）+ **浏览器插件版端到端验证**（加载解压扩展并跑通 4 条工具管线），全部通过。
 - 浏览器插件版：`extension/` 薄壳 + `pnpm run build:extension`，产出 `extension/dist/` 与可上传商店的 zip（零权限、安装即离线）。
 - 文档与截图：`README.md`、`extension/README.md`、`docs/screenshots/`。
 - 许可：项目代码以 MIT 许可发布（`LICENSE`）；第三方组件许可见 `THIRD_PARTY_NOTICES.md` 与本文第 11 节。
@@ -30,12 +30,12 @@
 | 转换 | PDF 转文本 | PDF.js 坐标 + 自研版面模型 | 行/段落合并、双栏阅读顺序、页码标记、扫描页提示 |
 | 转换 | PDF 转 Word | `pdf-to-docx-browser`（MIT） | 段落/标题/表格/图片/页眉页脚/分栏重建，完整转换报告，扫描页可接本机 OCR |
 | 转换 | PDF 转 Excel | 自研表格启发式 + 自研 OOXML 写入器 | 按基线与列对齐重建表格、表格预览、无表格回退文本行、数字/前导零保真 |
-| 转换 | OCR 识别 | PDFium 渲染 + Tesseract.js | 中英/英文/中文，200 DPI 默认，TXT 或经 OCR 桥接生成 Word，置信度报告 |
+| 转换 | OCR 识别 | PDFium 渲染 + Tesseract.js 逐行坐标 | 中英/英文/中文，200 DPI 默认；保留原文件并直接进入 PDF 编辑，或导出 TXT/Word；置信度报告 |
 | 增强 | 压缩 PDF | 自研三档压缩 | 无损重打包 / 图片 XObject 重编码 / 极限栅格化；与原文件比对，不变小则保留原文件 |
 | 增强 | 添加水印 | pdf-lib + 内嵌 CJK 字体子集 | 文字/图片、居中/平铺、透明度、角度、颜色、实时近似预览 |
 | 增强 | 添加页码 | pdf-lib | 六种位置、格式预设与占位符 `{n}` `{total}`、起始编号、跳过首页、旋转页适配 |
 | 增强 | 元数据 | pdf-lib | 读取/编辑标题作者等，清除全部 Info 与 XMP |
-| 编辑 | 编辑文本 | PDF.js 坐标 + 自研内容流重写 + pdf-lib | 点选文字行直接改写；标准原字体复用；点击插入、拖动与键盘微调；对象级移除原文字算子后原位重写；失败回退背景采样覆盖并如实报告 |
+| 编辑 | 编辑文本 | PDF.js 坐标 + 自研内容流重写 + pdf-lib | 点选文字行直接改写；标准原字体复用；插入文字与 JPG/PNG/WebP/GIF/BMP 图片，支持拖动、等比缩放与键盘微调；对象级移除原文字算子后原位重写；失败回退背景采样覆盖并如实报告 |
 | 编辑 | 填写与签名 | pdf-lib AcroForm + Canvas 签名板 | 文本/复选/单选/下拉/列表；手写裁边与本地签名库；拖拽/缩放签名与文字；压平导出 |
 
 其他产品能力：全局任务队列（2 并发、进度/阶段/取消）、批量 ZIP（fflate）、IndexedDB 任务历史（刷新后仍可离线下载）、命令面板（⌘/Ctrl+K）、深浅主题、移动端适配、严格 CSP、Service Worker 离线预缓存、应用内实时网络监测面板。
@@ -73,8 +73,8 @@ pnpm run preview          # 预览已构建的 dist/：http://localhost:6006
 # 或
 pnpm run dev              # 开发模式：http://localhost:5173
 pnpm run build            # 类型检查 + Vite 构建 + 生成离线 Service Worker
-pnpm run test             # Vitest 单元测试（35 个）
-pnpm run e2e              # Playwright E2E（26 个，自动启动 scripts/serve.mjs）
+pnpm run test             # Vitest 单元测试（39 个）
+pnpm run e2e              # Playwright E2E（29 个，自动启动 scripts/serve.mjs）
 pnpm run build:extension  # 构建浏览器插件版（extension/dist + 商店 zip）
 pnpm run test:extension   # 用 Chromium 加载扩展并验证 4 条真实管线
 pnpm run fixtures         # 重新生成 PDF 夹具
@@ -151,8 +151,9 @@ LumosPDF 依赖 PDFium 对象 API + HarfBuzz + 自研排版引擎；本项目在
 3. **对象级移除（优先）**：`src/engine/contentStream.ts` 自研内容流解析器，完整跟踪
    `q/Q`、`cm`、`BT/ET`、`Tf/Tm/Td/TD/T*/TL/Tz/Tc/Tw/Ts` 等状态，解析字体宽度（简单字体的 `/Widths`、标准 14 字体的 AFM、Type0 字体的 `/W` 与 `/DW`），计算每个 `Tj / TJ / ' / "` 绘制算子的用户空间包围盒；命中目标行则移除该算子（`'` / `"` 改写为 `T*` / `Tw+Tc+T*` 以保留换行状态）。重写后的内容流以 Flate 流写回页面。
 4. **原位重写**：`applyTextEdits` 优先复用原 PDF 内嵌的完整 TrueType/OpenType 字体，以及 Helvetica、Times、Courier 标准字体和粗体/斜体变体，使预览、测量与导出共用相同字形和字宽。写入前用 `fontkit` 逐字符检查字形覆盖； stripped subset 无法重嵌、格式不支持或包含新字符时，才回退到内置 CJK 字体子集，避免 `.notdef` 方框。处理旋转页坐标映射后沿原基线绘制，支持字号覆盖、可选字号压缩、自动换行、对齐与文字颜色。默认保持原字号，替换文字变长时按原字号向右延伸。
-5. **直接插入**：在同一工作室点击页面创建新文字框，继承附近文字的字体、字号与颜色；可拖动、方向键微调、换行与对齐。插入项跳过原文字算子移除，不会遮盖下方内容，扫描页也可直接加字。
-6. **回退与报告**：页面含内联图片、Type3 字体、未知字符宽度或无法完整匹配时，回退为「采样背景色遮盖矩形 + 重写新文字」，并在任务报告中逐项标注「对象级重写 / 新增文字 / 覆盖回退 / 失败」。单元测试与 E2E 均验证了中英文对象级移除、标准字体复用和插入保留原内容。
+5. **直接插入**：在同一工作室点击页面创建新文字框，继承附近文字的字体、字号与颜色；可拖动、方向键微调、换行与对齐。也可选择 JPG/PNG/WebP/GIF/BMP 图片放到页面中央，拖动移动并等比缩放；其他格式在本地转为 PNG 后嵌入。插入项跳过原文字算子移除，不会遮盖下方内容，扫描页也可直接加字与图片。
+6. **扫描件 OCR 编辑**：无文字层页面在编辑器内直接由 PDFium 渲染，Tesseract.js 返回逐行文字与坐标，`ocrLayout` 将像素框换算为页面坐标并生成可点选行。修改时通过 `forceCover` 采样并覆盖扫描图上的旧文字，再在原 PDF 上写入新内容；无需切换工具、重复导入或生成中间 TXT。
+7. **回退与报告**：页面含内联图片、Type3 字体、未知字符宽度或无法完整匹配时，回退为「采样背景色遮盖矩形 + 重写新文字」，并在任务报告中逐项标注「对象级重写 / 新增文字 / 覆盖回退 / 失败」。单元测试与 E2E 均验证了中英文对象级移除、标准字体复用、扫描件 OCR 修改和插入保留原内容。
 
 > 字体与质感：导出前会先做一次只读的内容流分析，读取原字体的 BaseFont、Flags 与可用内嵌字体；完整 TrueType/OpenType 和标准 14 字体直接复用，不可安全重嵌或缺字时匹配内置宋体 / 黑体 / 粗体。内置回退字体为 Noto Sans/Serif SC 子集，因此 stripped subset、楷体、仿宋或商业字体仍可能存在字形差异。原稿是扫描件（隐藏 OCR 文字层）时会在编辑面板提示，新文字叠加在扫描图上可能与原稿质感不一致。
 >
@@ -173,7 +174,7 @@ LumosPDF 依赖 PDFium 对象 API + HarfBuzz + 自研排版引擎；本项目在
 
 - 构建期用 `pyftsubset` 从 Ubuntu `fonts-noto-cjk` 提取 SC 字体，覆盖 ASCII、Latin-1、常用标点/符号与 **GB2312 全集（7445 字符）**，关闭 hinting、CFF 去子程序化：Noto Sans SC Regular/Bold 各约 3.2 MB、Noto Serif SC 各约 4.5 MB；`/fonts/*.otf` 按需懒加载，由 SW 缓存。
 - UI 拉丁标题/等宽元信息使用 `@fontsource/newsreader`、`@fontsource/ibm-plex-mono`（仅拉丁子集）；中文 UI 使用系统字体栈并已安装 Noto CJK 便于截图。
-- 嵌入 PDF 时 `pdf-lib` 只把实际用到的字形写入文件（输出仅数 KB 增量）。
+- 内置字体已是按需裁剪的 CFF 子集；嵌入 PDF 时保留该完整子集，不做二次子集化，避免字体程序损坏导致中文空白。输出会包含所用字体的体积。
 
 ### 4.6 隐私、离线与安全
 
@@ -201,7 +202,7 @@ LumosPDF 依赖 PDFium 对象 API + HarfBuzz + 自研排版引擎；本项目在
 - **工作时不保留常驻侧栏**：工具页没有左侧功能栏，顶栏只保留「返回工作台 / 当前工具」与右侧图标；整套界面没有重复的功能入口。
 - **所有页面锁在一屏内**：桌面端（≥1024px）根容器固定为视口高度，页面本身不产生纵向滚动；编辑文本 / 填写签名 / 整理页面三个工作室固定高度并扩展至接近全宽，PDF 预览按可用宽高自动适配整页可见。编辑文本与填写签名采用「左工具 / 中预览 / 右列表与签章」三栏布局，把宽屏左右留白用于常驻工具：1440×900 与 1280×720 下左侧编辑工具均完整可见；小高度横屏会收起重复说明并压缩间距，不隐藏任何操作。首页与测试页均验证 `scrollHeight === innerHeight`。
 - **编辑文本的字体与清晰度贴合**：加载文档时解析页面内容流中的原始字体字典（BaseFont、Flags、ItalicAngle）与内嵌字体，完整 TrueType/OpenType 和标准 14 字体在预览与导出中直接复用，其他情况再匹配内置宋体 / 黑体与粗细；原页以 2× 像素密度渲染。替换文字默认不压缩字号，多出的字自然延伸；插入文字继承附近样式并可拖动微调；对比度异常低时提示可能是扫描件隐藏文字层。
-- **精简工具页**：页头只留标题 + 一句说明；参数面板只保留核心选项，低频项统一收进「更多选项」；工作室的文本样式、颜色与开关直接呈现，不再折叠隐藏；重复的「本机处理/0 字节上传」说明、页码处重复的文件摘要、锁定提示与空结果说明全部删除；任务卡片去掉多余状态标签与重复下载按钮；工作室导出后自动打开结果抽屉。
+- **精简工具页**：工作室页头在宽屏下使用单行布局，标题居左、说明居右；参数面板只保留核心选项，低频项统一收进「更多选项」；工作室的文本样式、颜色与开关直接呈现，不再折叠隐藏；重复的「本机处理/0 字节上传」说明、页码处重复的文件摘要、锁定提示与空结果说明全部删除；任务卡片去掉多余状态标签与重复下载按钮；工作室导出后自动打开结果抽屉。
 - **克制的标记**：顶栏只保留「本机处理」入口（含离线状态小圆点与 `data-offline-ready`）、搜索、任务、主题切换；「本机处理」面板只保留上传字节、跨域请求、离线状态与默认收起的网络记录，删去大段说明与自证清单。
 - **可访问性与交互**：skip link、原生控件标签关联、对话框/抽屉语义与 Esc 关闭、键盘可操作命令面板与拖拽、`prefers-reduced-motion` 降级、响应式布局。
 
@@ -264,8 +265,8 @@ mofang-pdf/
 │  ├─ releases/               构建 zip（git 忽略）
 │  └─ dist/                   vite build --mode extension 产物（git 忽略）
 ├─ tests/
-│  ├─ unit/                   35 个 Vitest 用例（引擎纯逻辑）
-│  ├─ e2e/                    26 个 Playwright 用例
+│  ├─ unit/                   39 个 Vitest 用例（引擎纯逻辑）
+│  ├─ e2e/                    29 个 Playwright 用例
 │  └─ fixtures/               生成的 PDF / 图片夹具
 ├─ docs/screenshots/          界面截图（含插件版）
 └─ dist/                      网站版构建产物（含 sw.js；离线缓存 50 个文件）
@@ -276,8 +277,8 @@ mofang-pdf/
 ## 8. 测试与验证
 
 ```bash
-pnpm run test            # 35 passed
-pnpm run e2e             # 26 passed（生产构建 + CSP + Service Worker）
+pnpm run test            # 39 passed
+pnpm run e2e             # 29 passed（生产构建 + CSP + Service Worker）
 pnpm run build:extension # extension/dist（56 文件 / 32.5 MB）+ 商店 zip（20.9 MB）
 pnpm run test:extension  # 扩展内 PDF→PNG / OCR / PDF→Word / 编辑文本 全部通过
 ```

@@ -1,5 +1,5 @@
 import { WorkerClient, type CallOptions } from "./rpc";
-import type { PageTextData } from "./types";
+import type { OcrPageResult, PageTextData } from "./types";
 
 function spawn(name: string, factory: () => Worker): WorkerClient {
   return new WorkerClient(factory, name);
@@ -136,7 +136,7 @@ export async function recognizeImages(
   images: { pageNumber: number; blob: Blob }[],
   langs: string,
   options: { signal?: AbortSignal; onProgress?: (value: number, stage?: string) => void } = {},
-): Promise<{ results: { pageNumber: number; text: string; confidence: number }[] }> {
+): Promise<{ results: OcrPageResult[] }> {
   return ocrClient.call("recognize", { images, langs }, options);
 }
 

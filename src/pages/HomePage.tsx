@@ -17,7 +17,7 @@ function ToolRow({ tool }: { tool: ToolDef }) {
     <button
       type="button"
       onClick={() => navigate(`/tool/${tool.id}`)}
-      className="group flex w-full items-center gap-2.5 rounded-lg px-2.5 py-[7px] text-left text-[0.86rem] text-ink2 transition-colors hover:bg-panel hover:text-ink"
+      className="group flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-[0.86rem] text-ink2 transition-colors hover:bg-panel hover:text-ink"
     >
       <Icon className="h-[16px] w-[16px] shrink-0 text-muted transition-colors group-hover:text-accent" />
       <span className="truncate">{tool.name}</span>
@@ -60,13 +60,13 @@ export default function HomePage() {
   };
 
   return (
-    <div className="mx-auto flex min-h-full w-full max-w-[1120px] flex-col px-5 py-5 sm:px-8 lg:h-full lg:min-h-0 lg:px-10">
+    <div className="mx-auto flex min-h-full w-full max-w-[1280px] flex-col px-5 py-6 sm:px-8 lg:h-full lg:min-h-0 lg:px-10 lg:py-8">
       <div>
         <h1 className="text-[1.5rem] font-semibold tracking-tight text-ink">工作台</h1>
         <p className="mt-1 text-[0.82rem] text-muted">选择文件开始，或直接使用下方工具。文件只在本机处理。</p>
       </div>
 
-      <section aria-label="文件入口" className="mt-5">
+      <section aria-label="文件入口" className="mt-6 lg:mt-8">
         {dropped.length === 0 ? (
           <Dropzone
             kind="pdf-images"
@@ -75,7 +75,7 @@ export default function HomePage() {
             onFiles={handleInboxFiles}
             title="拖入 PDF 或图片"
             hint="也可以点击选择文件 · 支持多选"
-            className="!rounded-xl"
+            className="!rounded-xl !py-8 sm:!py-10"
           />
         ) : (
           <div className="panel p-4 sm:p-5">
@@ -129,13 +129,13 @@ export default function HomePage() {
         )}
       </section>
 
-      <section aria-label="全部工具" className="mt-7 grid grid-cols-1 gap-x-8 gap-y-5 sm:grid-cols-2 lg:grid-cols-4">
+      <section aria-label="全部工具" className="mt-8 grid grid-cols-1 gap-x-10 gap-y-7 sm:grid-cols-2 lg:mt-10 lg:grid-cols-4">
         {CATEGORIES.map((category) => {
           const tools = TOOLS.filter((tool) => tool.category === category.id);
           return (
             <div key={category.id}>
-              <h2 className="px-2.5 pb-1 text-[0.72rem] font-medium text-faint">{category.label}</h2>
-              <div className="space-y-0.5">
+              <h2 className="px-2.5 pb-2 text-[0.72rem] font-medium text-faint">{category.label}</h2>
+              <div className="space-y-1">
                 {tools.map((tool) => (
                   <ToolRow key={tool.id} tool={tool} />
                 ))}

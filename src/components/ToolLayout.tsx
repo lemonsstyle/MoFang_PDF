@@ -19,10 +19,11 @@ export function ToolLayout({
   return (
     <div className="animate-fade-in flex flex-col lg:h-full lg:min-h-0">
       <PageHeader
-        className="studio-header mb-4 shrink-0"
+        className={cn("studio-header shrink-0", wide ? "mb-2" : "mb-4")}
         title={tool.name}
         description={tool.description}
         icon={<Icon className="h-4 w-4" />}
+        compact={wide}
       />
       {wide ? (
         <div className="flex min-h-0 w-full flex-1 flex-col">{children}</div>
@@ -48,18 +49,20 @@ export function RunButton({
   running,
   label = "开始处理",
   hint,
+  variant = "primary",
 }: {
   onClick: () => void;
   disabled?: boolean;
   running?: boolean;
   label?: string;
   hint?: string;
+  variant?: "primary" | "quiet";
 }) {
   return (
     <div>
       <button
         type="button"
-        className="btn btn-primary btn-lg btn-block"
+        className={cn("btn btn-lg btn-block", variant === "primary" ? "btn-primary" : "btn-quiet")}
         onClick={onClick}
         disabled={disabled || running}
       >

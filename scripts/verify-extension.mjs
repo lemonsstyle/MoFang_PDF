@@ -17,7 +17,9 @@ import { unzipSync, strFromU8 } from "fflate";
 
 const __filename = fileURLToPath(import.meta.url);
 const ROOT = path.resolve(path.dirname(__filename), "..");
-const EXT = path.join(ROOT, "extension/dist");
+const LOAD_ROOT = !!process.env.MOFANG_EXTENSION_ROOT;
+const EXT = path.join(ROOT, LOAD_ROOT ? "extension" : "extension/dist");
+const APP_ENTRY = LOAD_ROOT ? "dist/index.html" : "index.html";
 
 if (!process.env.DISPLAY && process.platform === "linux" && !process.env.MOFANG_XVFB_CHILD) {
   const check = spawnSync("which", ["xvfb-run"]);
@@ -95,7 +97,7 @@ async function main() {
     page.on("console", (m) => {
       if (m.type() === "error") errors.push(`CONSOLE ${m.text()}`);
     });
-    const base = `chrome-extension://${extId}/index.html`;
+    const base = `chrome-extension://${extId}/${APP_ENTRY}`;
 
     // 1. Home page + built-in offline status
     await page.goto(base, { waitUntil: "domcontentloaded" });

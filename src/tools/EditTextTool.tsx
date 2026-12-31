@@ -6,7 +6,7 @@ import {
   type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
 } from "react";
-import { Link } from "react-router-dom";
+import { useLocation } from "react-router-dom";
 import {
   ArrowRight,
   Check,
@@ -14,6 +14,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Info,
+  ImagePlus,
   LoaderCircle,
   Lock,
   Maximize2,
@@ -35,12 +36,14 @@ import { Dropzone } from "../components/Dropzone";
 import { PageThumb, SessionPageImage, usePdfSession } from "../components/PdfPreview";
 import { ToolLayout } from "../components/ToolLayout";
 import { ColorField, Field, Segmented, Toggle, cn } from "../components/ui";
-import { convertCall, extractText } from "../lib/backends";
+import { convertCall, extractText, recognizeImages } from "../lib/backends";
 import { hexToRgb, rgbUnit, sampleSegmentColors, type RawBitmap } from "../lib/colorSample";
-import { isPdfFile } from "../lib/fileKinds";
+import { isImageFile, isPdfFile } from "../lib/fileKinds";
+import { isAbortError } from "../lib/rpc";
 import type { EmbeddedFontData, PageTextData, StandardFontName, TextBounds, TextStyleInfo } from "../lib/types";
 import { buildLineSegments, type TextLineSegment } from "../engine/textLayout";
-import type { TextEditFontKey, TextEditSpec } from "../engine/textEdit";
+import { ocrLinesToPageItems } from "../engine/ocrLayout";
+import type { ImageEditSpec, TextEditFontKey, TextEditSpec } from "../engine/textEdit";
 import { FONT_LABELS } from "../engine/fonts";
 import { submitTool } from "../store/jobs";
 import { usePendingStore } from "../store/pending";
@@ -63,6 +66,7 @@ interface EditState {
   standardFont?: StandardFontName;
   embeddedFontId?: string;
   useOriginalFont: boolean;
+  forceCover: boolean;
   originalFontGuess: TextEditFontKey;
   originalFontLabel: string;
   lowContrast: boolean;
@@ -72,6 +76,58 @@ interface EditState {
   autoShrink: boolean;
   wrap: boolean;
   align: "left" | "center" | "right";
+}
+
+type InteractionMode = "replace" | "insert" | "image";
+
+interface ImageEditState extends ImageEditSpec {
+  id: string;
+  dataUrl: string;
+  naturalWidth: number;
+  naturalHeight: number;
+}
+
+function blobToDataUrl(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result));
+    reader.onerror = () => reject(reader.error);
+    reader.readAsDataURL(blob);
+  });
+}
+
+async function readImageForPdf(file: File): Promise<Omit<ImageEditState, "id" | "pageNumber" | "bounds">> {
+  if (!isImageFile(file)) throw new Error("请选择 JPG、PNG、WebP、GIF 或 BMP 图片");
+  const bitmap = await createImageBitmap(file);
+  try {
+    const jpeg = file.type === "image/jpeg" || /\.jpe?g$/i.test(file.name);
+    const png = file.type === "image/png" || /\.png$/i.test(file.name);
+    const imageMime = jpeg ? "image/jpeg" as const : "image/png" as const;
+    let imageBytes: Uint8Array;
+    if (jpeg || png) {
+      imageBytes = new Uint8Array(await file.arrayBuffer());
+    } else {
+      const canvas = document.createElement("canvas");
+      canvas.width = bitmap.width;
+      canvas.height = bitmap.height;
+      const context = canvas.getContext("2d");
+      if (!context) throw new Error("浏览器无法读取这张图片");
+      context.drawImage(bitmap, 0, 0);
+      const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/png"));
+      if (!blob) throw new Error("图片转换为 PNG 失败");
+      imageBytes = new Uint8Array(await blob.arrayBuffer());
+    }
+    return {
+      name: file.name,
+      dataUrl: await blobToDataUrl(file),
+      imageBytes,
+      imageMime,
+      naturalWidth: bitmap.width,
+      naturalHeight: bitmap.height,
+    };
+  } finally {
+    bitmap.close();
+  }
 }
 
 const FONT_KEYS = Object.keys(FONT_LABELS) as TextEditFontKey[];
@@ -145,6 +201,8 @@ export default function EditTextTool() {
 }
 
 function EditTextStudio({ tool }: { tool: ToolDef }) {
+  const location = useLocation();
+  const autoOcrRef = useRef((location.state as { autoOcr?: boolean } | null)?.autoOcr === true);
   const [originalFile, setOriginalFile] = useState<File | null>(null);
   const [bytes, setBytes] = useState<Uint8Array | null>(null);
   const [loadingFile, setLoadingFile] = useState(false);
@@ -154,9 +212,14 @@ function EditTextStudio({ tool }: { tool: ToolDef }) {
   const [textError, setTextError] = useState<string | null>(null);
   const [currentPage, setCurrentPage] = useState(0);
   const [edits, setEdits] = useState<EditState[]>([]);
+  const [images, setImages] = useState<ImageEditState[]>([]);
   const [draft, setDraft] = useState<EditState | null>(null);
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
-  const [interactionMode, setInteractionMode] = useState<"replace" | "insert">("replace");
+  const [interactionMode, setInteractionMode] = useState<InteractionMode>("replace");
+  const [imageLoading, setImageLoading] = useState(false);
+  const [ocrRunning, setOcrRunning] = useState(false);
+  const [ocrProgress, setOcrProgress] = useState({ value: 0, stage: "" });
+  const [ocrPages, setOcrPages] = useState<number[]>([]);
   const [samplingKey, setSamplingKey] = useState<string | null>(null);
   const [confirmReset, setConfirmReset] = useState(false);
   const [zoom, setZoom] = useState(1);
@@ -165,6 +228,8 @@ function EditTextStudio({ tool }: { tool: ToolDef }) {
   const [, setFontsTick] = useState(0);
 
   const viewerRef = useRef<HTMLDivElement>(null);
+  const imageInputRef = useRef<HTMLInputElement>(null);
+  const ocrControllerRef = useRef<AbortController | null>(null);
   const rawCacheRef = useRef<Map<number, RawBitmap>>(new Map());
   const sampleRequestRef = useRef(0);
   const insertCounterRef = useRef(0);
@@ -176,6 +241,13 @@ function EditTextStudio({ tool }: { tool: ToolDef }) {
     bounds: TextBounds;
     anchorX: number;
     baselineY: number;
+  } | null>(null);
+  const imageDragRef = useRef<{
+    id: string;
+    mode: "move" | "resize";
+    startX: number;
+    startY: number;
+    bounds: TextBounds;
   } | null>(null);
   const styleMapRef = useRef<Map<string, TextStyleInfo> | null>(null);
   const stylePromiseRef = useRef<Promise<Map<string, TextStyleInfo>> | null>(null);
@@ -194,7 +266,9 @@ function EditTextStudio({ tool }: { tool: ToolDef }) {
     ? editMap.get(selectedKey) || (draft && draft.id === selectedKey ? draft : null)
     : null;
   const isDraft = !!selectedEdit && !editMap.has(selectedEdit.id);
-  const actionableEditCount = edits.filter((edit) => edit.mode !== "insert" || edit.newText.trim()).length;
+  const selectedImage = selectedKey ? images.find((image) => image.id === selectedKey) || null : null;
+  const actionableEditCount = edits.filter((edit) => edit.mode !== "insert" || edit.newText.trim()).length + images.length;
+  const totalEditCount = edits.length + images.length;
 
   useEffect(() => {
     rawCacheRef.current.clear();
@@ -224,6 +298,7 @@ function EditTextStudio({ tool }: { tool: ToolDef }) {
   };
 
   useEffect(() => () => {
+    ocrControllerRef.current?.abort();
     for (const face of originalFontFacesRef.current) document.fonts.delete(face);
   }, []);
 
@@ -242,9 +317,15 @@ function EditTextStudio({ tool }: { tool: ToolDef }) {
       setCurrentPage(0);
       setZoom(1);
       setEdits([]);
+      setImages([]);
       setDraft(null);
       setSelectedKey(null);
       setInteractionMode("replace");
+      setImageLoading(false);
+      ocrControllerRef.current?.abort();
+      setOcrRunning(false);
+      setOcrPages([]);
+      setOcrProgress({ value: 0, stage: "" });
       setSamplingKey(null);
       insertCounterRef.current = 0;
       sampleRequestRef.current += 1;
@@ -445,6 +526,7 @@ function EditTextStudio({ tool }: { tool: ToolDef }) {
         standardFont: originalStyle?.standardFont,
         embeddedFontId: originalStyle?.embeddedFontId,
         useOriginalFont: !!(originalStyle?.embeddedFontId || originalStyle?.standardFont),
+        forceCover: ocrPages.includes(currentPage),
         originalFontGuess,
         originalFontLabel,
         lowContrast,
@@ -519,6 +601,7 @@ function EditTextStudio({ tool }: { tool: ToolDef }) {
         standardFont: originalStyle?.standardFont,
         embeddedFontId: originalStyle?.embeddedFontId,
         useOriginalFont: !!(originalStyle?.embeddedFontId || originalStyle?.standardFont),
+        forceCover: false,
         originalFontGuess: guess.originalFontGuess,
         originalFontLabel: guess.originalFontLabel,
         lowContrast: false,
@@ -540,6 +623,77 @@ function EditTextStudio({ tool }: { tool: ToolDef }) {
     }
   };
 
+  const recognizeScannedPages = async () => {
+    if (!session || !textPages || ocrRunning) return;
+    const targets = textPages.filter((page) => page.items.length === 0).map((page) => page.pageNumber);
+    if (targets.length === 0) {
+      toast({ kind: "info", title: "当前文档已有可编辑文字层" });
+      return;
+    }
+    const controller = new AbortController();
+    ocrControllerRef.current = controller;
+    setOcrRunning(true);
+    setOcrProgress({ value: 0, stage: "准备识别扫描页" });
+    setInteractionMode("replace");
+    deselect();
+    const nextPages = textPages.map((page) => ({
+      ...page,
+      items: [...page.items],
+      styles: { ...page.styles, OCR: { fontFamily: "sans-serif" } },
+    }));
+    let recognizedLines = 0;
+    try {
+      for (let i = 0; i < targets.length; i++) {
+        const pageIndex = targets[i];
+        const page = nextPages[pageIndex];
+        setOcrProgress({ value: i / targets.length, stage: `渲染第 ${pageIndex + 1} 页` });
+        const rendered = await session.render(pageIndex, {
+          scale: 200 / 72,
+          format: "png",
+          signal: controller.signal,
+        });
+        if (!rendered.blob) throw new Error(`第 ${pageIndex + 1} 页渲染失败`);
+        const ocr = await recognizeImages([{ pageNumber: pageIndex, blob: rendered.blob }], "chi_sim+eng", {
+          signal: controller.signal,
+          onProgress: (progress, stage) => setOcrProgress({
+            value: (i + 0.15 + 0.8 * progress) / targets.length,
+            stage: stage || `识别第 ${pageIndex + 1} 页`,
+          }),
+        });
+        const items = ocrLinesToPageItems(
+          ocr.results[0]?.lines || [],
+          rendered.width,
+          rendered.height,
+          page.width,
+          page.height,
+        );
+        nextPages[pageIndex] = { ...nextPages[pageIndex], items };
+        recognizedLines += items.length;
+        if (items.length > 0) setOcrPages((prev) => prev.includes(pageIndex) ? prev : [...prev, pageIndex]);
+        setTextPages([...nextPages]);
+        setOcrProgress({ value: (i + 1) / targets.length, stage: `完成第 ${pageIndex + 1} 页` });
+      }
+      if (recognizedLines === 0) throw new Error("没有识别到可编辑文字，请检查扫描清晰度");
+      toast({ kind: "success", title: `OCR 完成，已生成 ${recognizedLines} 行可编辑文字`, message: "点击扫描页面上的文字行即可修改，导出仍为 PDF。" });
+    } catch (err) {
+      if (isAbortError(err)) {
+        toast({ kind: "info", title: "已取消 OCR，已完成的识别结果仍保留" });
+      } else {
+        toast({ kind: "error", title: "OCR 识别失败", message: err instanceof Error ? err.message : "请重试" });
+      }
+    } finally {
+      ocrControllerRef.current = null;
+      setOcrRunning(false);
+    }
+  };
+
+  useEffect(() => {
+    if (!autoOcrRef.current || !session || !textPages || textLoading) return;
+    autoOcrRef.current = false;
+    if (textPages.some((page) => page.items.length === 0)) void recognizeScannedPages();
+    else toast({ kind: "info", title: "这份 PDF 已有可编辑文字层，可直接点选修改" });
+  }, [session, textPages, textLoading]);
+
   const handleInsertPointer = (e: ReactMouseEvent<HTMLElement>) => {
     const pageElement = e.currentTarget.closest("[data-edit-page]");
     if (!pageElement) return;
@@ -547,12 +701,97 @@ function EditTextStudio({ tool }: { tool: ToolDef }) {
     void handleInsertAt((e.clientX - rect.left) / scaleX, (e.clientY - rect.top) / scaleX);
   };
 
-  const changeInteractionMode = (mode: "replace" | "insert") => {
+  const changeInteractionMode = (mode: InteractionMode) => {
     sampleRequestRef.current += 1;
     setSamplingKey(null);
     setSelectedKey(null);
     setDraft(null);
     setInteractionMode(mode);
+  };
+
+  const handleImageFile = async (file: File) => {
+    if (!pageData) return;
+    setImageLoading(true);
+    try {
+      const prepared = await readImageForPdf(file);
+      const scale = Math.min(
+        (pageData.width * 0.4) / prepared.naturalWidth,
+        (pageData.height * 0.35) / prepared.naturalHeight,
+      );
+      const width = Math.max(12, prepared.naturalWidth * scale);
+      const height = Math.max(12, prepared.naturalHeight * scale);
+      const x0 = (pageData.width - width) / 2;
+      const y0 = (pageData.height - height) / 2;
+      const image: ImageEditState = {
+        ...prepared,
+        id: `image:${currentPage}:${++insertCounterRef.current}`,
+        pageNumber: currentPage,
+        bounds: { x0, y0, x1: x0 + width, y1: y0 + height },
+      };
+      setImages((prev) => [...prev, image]);
+      setSelectedKey(image.id);
+      setDraft(null);
+      setInteractionMode("image");
+    } catch (err) {
+      toast({ kind: "error", title: "无法插入图片", message: err instanceof Error ? err.message : "请换一张图片重试" });
+    } finally {
+      setImageLoading(false);
+    }
+  };
+
+  const removeImage = (id: string) => {
+    setImages((prev) => prev.filter((image) => image.id !== id));
+    if (selectedKey === id) deselect();
+  };
+
+  const patchImageById = (id: string, bounds: TextBounds) => {
+    setImages((prev) => prev.map((image) => image.id === id ? { ...image, bounds } : image));
+  };
+
+  const handleImagePointerDown = (e: ReactPointerEvent<HTMLDivElement>, image: ImageEditState) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    e.stopPropagation();
+    e.currentTarget.setPointerCapture(e.pointerId);
+    imageDragRef.current = {
+      id: image.id,
+      mode: (e.target as HTMLElement).closest("[data-image-resize]") ? "resize" : "move",
+      startX: e.clientX,
+      startY: e.clientY,
+      bounds: { ...image.bounds },
+    };
+    suppressClickRef.current = false;
+    setSelectedKey(image.id);
+  };
+
+  const handleImagePointerMove = (e: ReactPointerEvent<HTMLDivElement>) => {
+    const drag = imageDragRef.current;
+    if (!drag || !pageData) return;
+    const dx = (e.clientX - drag.startX) / scaleX;
+    const dy = (e.clientY - drag.startY) / scaleX;
+    if (Math.abs(dx) + Math.abs(dy) > 1) suppressClickRef.current = true;
+    const start = drag.bounds;
+    const startWidth = start.x1 - start.x0;
+    const startHeight = start.y1 - start.y0;
+    if (drag.mode === "move") {
+      const x0 = Math.max(0, Math.min(pageData.width - startWidth, start.x0 + dx));
+      const y0 = Math.max(0, Math.min(pageData.height - startHeight, start.y0 + dy));
+      patchImageById(drag.id, { x0, y0, x1: x0 + startWidth, y1: y0 + startHeight });
+      return;
+    }
+    const aspect = startWidth / startHeight;
+    let width = Math.max(12, Math.min(pageData.width - start.x0, startWidth + dx));
+    let height = width / aspect;
+    if (start.y0 + height > pageData.height) {
+      height = pageData.height - start.y0;
+      width = height * aspect;
+    }
+    patchImageById(drag.id, { ...start, x1: start.x0 + width, y1: start.y0 + height });
+  };
+
+  const handleImagePointerEnd = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (e.currentTarget.hasPointerCapture(e.pointerId)) e.currentTarget.releasePointerCapture(e.pointerId);
+    imageDragRef.current = null;
   };
 
   const patchSelected = (patch: Partial<EditState>) => {
@@ -639,7 +878,7 @@ function EditTextStudio({ tool }: { tool: ToolDef }) {
   };
 
   const handleExport = () => {
-    if (!originalFile || !textPages || !edits.some((edit) => edit.mode !== "insert" || edit.newText.trim())) return;
+    if (!originalFile || !textPages || actionableEditCount === 0) return;
     const sorted = edits
       .filter((edit) => edit.mode !== "insert" || edit.newText.trim().length > 0)
       .sort((a, b) => a.pageNumber - b.pageNumber || a.segmentIndex - b.segmentIndex);
@@ -649,6 +888,7 @@ function EditTextStudio({ tool }: { tool: ToolDef }) {
       return {
         pageNumber: edit.pageNumber,
         mode: edit.mode,
+        forceCover: edit.forceCover,
         bounds: edit.bounds,
         anchorX: edit.anchorX,
         baselineY: edit.baselineY,
@@ -676,6 +916,13 @@ function EditTextStudio({ tool }: { tool: ToolDef }) {
       files: [originalFile],
       config: {
         edits: payload,
+        images: images.map((image) => ({
+          pageNumber: image.pageNumber,
+          bounds: image.bounds,
+          imageBytes: image.imageBytes.slice(),
+          imageMime: image.imageMime,
+          name: image.name,
+        })),
         originalFonts: originalFontsRef.current,
         outName: outName.trim() || "{name}-已编辑",
       },
@@ -690,9 +937,16 @@ function EditTextStudio({ tool }: { tool: ToolDef }) {
     setBytes(null);
     setTextPages(null);
     setEdits([]);
+    setImages([]);
     setDraft(null);
     setSelectedKey(null);
     setInteractionMode("replace");
+    setImageLoading(false);
+    ocrControllerRef.current?.abort();
+    ocrControllerRef.current = null;
+    setOcrRunning(false);
+    setOcrPages([]);
+    setOcrProgress({ value: 0, stage: "" });
     setSamplingKey(null);
     insertCounterRef.current = 0;
     styleMapRef.current = null;
@@ -705,7 +959,7 @@ function EditTextStudio({ tool }: { tool: ToolDef }) {
   };
 
   const requestReset = () => {
-    if (edits.length > 0) setConfirmReset(true);
+    if (totalEditCount > 0) setConfirmReset(true);
     else resetProject();
   };
 
@@ -763,19 +1017,36 @@ function EditTextStudio({ tool }: { tool: ToolDef }) {
               <Info className="h-4 w-4" />
             </span>
             <div>
-              <h3 className="font-display text-xl text-ink">这份 PDF 没有可编辑的文字层</h3>
+              <h3 className="font-display text-xl text-ink">扫描 PDF 可以识别后直接编辑</h3>
               <p className="mt-1.5 max-w-2xl text-[0.82rem] leading-relaxed text-muted">
-                「{originalFile.name}」的页面由图片组成（扫描件或纯图像），没有可定位的文字算子，因此无法在这里改字。
-                你可以先用本机 OCR 识别文字，或返回重新选择文件。
+                「{originalFile.name}」没有可定位的文字层。使用本机 OCR 生成可点选的文字行，随后直接修改并导出 PDF，无需离开此页或重新导入。
               </p>
+              {ocrRunning ? (
+                <div className="mt-4 max-w-xl">
+                  <div className="flex items-center justify-between gap-3 text-[0.72rem] text-muted">
+                    <span>{ocrProgress.stage}</span>
+                    <span className="font-mono">{Math.round(ocrProgress.value * 100)}%</span>
+                  </div>
+                  <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-paper2" role="progressbar" aria-label="OCR 识别进度" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(ocrProgress.value * 100)}>
+                    <div className="h-full bg-accent transition-[width]" style={{ width: `${ocrProgress.value * 100}%` }} />
+                  </div>
+                </div>
+              ) : null}
               <div className="mt-4 flex flex-wrap gap-2">
-                <Link to="/tool/ocr" className="btn btn-primary btn-sm">
-                  使用 OCR 识别
-                </Link>
-                <button type="button" className="btn btn-sm btn-quiet" onClick={() => setInteractionMode("insert")}>
+                <button type="button" className="btn btn-primary btn-sm" onClick={() => void recognizeScannedPages()} disabled={ocrRunning}>
+                  {ocrRunning ? <LoaderCircle className="h-3.5 w-3.5 animate-spin-slow" /> : <Sparkles className="h-3.5 w-3.5" />}
+                  {ocrRunning ? "正在识别并生成可编辑文字" : "OCR 识别并编辑"}
+                </button>
+                {ocrRunning ? (
+                  <button type="button" className="btn btn-sm btn-quiet" onClick={() => ocrControllerRef.current?.abort()}>取消 OCR</button>
+                ) : null}
+                <button type="button" className="btn btn-sm btn-quiet" onClick={() => setInteractionMode("insert")} disabled={ocrRunning}>
                   <Plus className="h-3.5 w-3.5" /> 直接插入文字
                 </button>
-                <button type="button" className="btn btn-sm btn-quiet" onClick={resetProject}>
+                <button type="button" className="btn btn-sm btn-quiet" onClick={() => setInteractionMode("image")} disabled={ocrRunning}>
+                  <ImagePlus className="h-3.5 w-3.5" /> 插入图片
+                </button>
+                <button type="button" className="btn btn-sm btn-quiet" onClick={resetProject} disabled={ocrRunning}>
                   重新选择文件
                 </button>
               </div>
@@ -901,6 +1172,60 @@ function EditTextStudio({ tool }: { tool: ToolDef }) {
     );
   };
 
+  const renderImagePreview = (image: ImageEditState) => {
+    const selected = selectedKey === image.id;
+    return (
+      <div
+        key={image.id}
+        role="button"
+        tabIndex={0}
+        data-testid="inserted-image"
+        aria-label={`插入图片 ${image.name}`}
+        title={image.name}
+        className={cn(
+          "absolute cursor-move touch-none select-none",
+          selected ? "z-30 shadow-[0_0_0_1.5px_var(--c-accent)]" : "z-20 hover:shadow-[0_0_0_1px_var(--c-accent)]",
+        )}
+        style={{
+          left: image.bounds.x0 * scaleX,
+          top: image.bounds.y0 * scaleX,
+          width: (image.bounds.x1 - image.bounds.x0) * scaleX,
+          height: (image.bounds.y1 - image.bounds.y0) * scaleX,
+        }}
+        onClick={(e) => {
+          e.stopPropagation();
+          if (suppressClickRef.current) {
+            suppressClickRef.current = false;
+            return;
+          }
+          setSelectedKey(image.id);
+          setDraft(null);
+        }}
+        onPointerDown={(e) => handleImagePointerDown(e, image)}
+        onPointerMove={handleImagePointerMove}
+        onPointerUp={handleImagePointerEnd}
+        onPointerCancel={handleImagePointerEnd}
+        onKeyDown={(e) => {
+          if (!pageData || !["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(e.key)) return;
+          e.preventDefault();
+          const step = e.shiftKey ? 10 : 1;
+          const dx = e.key === "ArrowLeft" ? -step : e.key === "ArrowRight" ? step : 0;
+          const dy = e.key === "ArrowUp" ? -step : e.key === "ArrowDown" ? step : 0;
+          const width = image.bounds.x1 - image.bounds.x0;
+          const height = image.bounds.y1 - image.bounds.y0;
+          const x0 = Math.max(0, Math.min(pageData.width - width, image.bounds.x0 + dx));
+          const y0 = Math.max(0, Math.min(pageData.height - height, image.bounds.y0 + dy));
+          patchImageById(image.id, { x0, y0, x1: x0 + width, y1: y0 + height });
+        }}
+      >
+        <img src={image.dataUrl} alt="" draggable={false} className="pointer-events-none h-full w-full object-contain" />
+        {selected ? (
+          <span data-image-resize aria-hidden className="absolute -bottom-1.5 -right-1.5 h-3.5 w-3.5 cursor-nwse-resize rounded-[3px] border border-accent bg-panel shadow" />
+        ) : null}
+      </div>
+    );
+  };
+
   return (
     <div className="text-edit-studio flex min-h-0 flex-col gap-3 lg:h-full">
       <div className="grid gap-4 lg:min-h-0 lg:flex-1 lg:grid-cols-[290px_minmax(0,1fr)_290px]">
@@ -914,10 +1239,53 @@ function EditTextStudio({ tool }: { tool: ToolDef }) {
                 options={[
                   { value: "replace", label: "修改文字" },
                   { value: "insert", label: "插入文字" },
+                  { value: "image", label: "插入图片" },
                 ]}
               />
             </div>
-            {selectedEdit ? (
+            <input
+              ref={imageInputRef}
+              type="file"
+              className="hidden"
+              accept="image/png,image/jpeg,image/webp,image/gif,image/bmp,.png,.jpg,.jpeg,.webp,.gif,.bmp"
+              tabIndex={-1}
+              onChange={(e) => {
+                const file = e.target.files?.[0];
+                if (file) void handleImageFile(file);
+                e.target.value = "";
+              }}
+            />
+            {selectedImage ? (
+              <div className="space-y-3">
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-2">
+                    <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-accent/10 text-accent">
+                      <ImagePlus className="h-3.5 w-3.5" />
+                    </span>
+                    <div className="text-[0.84rem] font-semibold text-ink">第 {selectedImage.pageNumber + 1} 页图片</div>
+                  </div>
+                  <button type="button" className="btn btn-icon btn-sm btn-ghost" onClick={deselect} aria-label="关闭图片面板">
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+                <div className="checker flex h-28 items-center justify-center overflow-hidden rounded-lg border border-line p-2">
+                  <img src={selectedImage.dataUrl} alt={selectedImage.name} className="max-h-full max-w-full object-contain" draggable={false} />
+                </div>
+                <div className="min-w-0">
+                  <div className="truncate text-[0.78rem] font-medium text-ink" title={selectedImage.name}>{selectedImage.name}</div>
+                  <div className="mt-0.5 font-mono text-[0.66rem] text-muted">原始尺寸 {selectedImage.naturalWidth} × {selectedImage.naturalHeight}</div>
+                </div>
+                <p className="text-[0.72rem] leading-relaxed text-muted">拖动图片移动位置，拖动右下角缩放手柄调整大小；方向键可微调位置。</p>
+                <div className="flex items-center gap-2 border-t border-line pt-2.5">
+                  <button type="button" className="btn btn-sm btn-primary flex-1" onClick={deselect}>
+                    <Check className="h-3.5 w-3.5" /> 完成
+                  </button>
+                  <button type="button" className="btn btn-sm btn-quiet" onClick={() => removeImage(selectedImage.id)}>
+                    <Trash2 className="h-3.5 w-3.5" /> 删除图片
+                  </button>
+                </div>
+              </div>
+            ) : selectedEdit ? (
               <div className="space-y-3">
                 <div className="flex items-center justify-between">
                   <div className="flex items-center gap-2">
@@ -977,6 +1345,12 @@ function EditTextStudio({ tool }: { tool: ToolDef }) {
                     ))}
                   </select>
                 </Field>
+
+                {selectedEdit.forceCover ? (
+                  <div className="rounded-lg border border-accent/20 bg-accent/5 px-3 py-2 text-[0.7rem] leading-relaxed text-ink2">
+                    这是 OCR 识别行。导出时会覆盖扫描图上的旧文字并写入新内容，其他区域保持不变。
+                  </div>
+                ) : null}
 
                 {selectedEdit.lowContrast ? (
                   <div className="flex items-start gap-2 rounded-lg border border-warn/30 bg-warnsoft px-3 py-2 text-[0.7rem] leading-relaxed text-warn">
@@ -1065,17 +1439,38 @@ function EditTextStudio({ tool }: { tool: ToolDef }) {
               <div className="space-y-3">
                 <div className="flex items-center gap-2">
                   <span className="flex h-7 w-7 items-center justify-center rounded-lg border border-line bg-paper2 text-accent">
-                    {interactionMode === "insert" ? <Plus className="h-3.5 w-3.5" /> : <MousePointer2 className="h-3.5 w-3.5" />}
+                    {interactionMode === "insert" ? <Plus className="h-3.5 w-3.5" /> : interactionMode === "image" ? <ImagePlus className="h-3.5 w-3.5" /> : <MousePointer2 className="h-3.5 w-3.5" />}
                   </span>
                   <div className="text-[0.82rem] font-semibold text-ink">
-                    {interactionMode === "insert" ? "点击页面插入文字" : "选择要修改的文字"}
+                    {interactionMode === "insert" ? "点击页面插入文字" : interactionMode === "image" ? "把图片放到当前页" : "选择要修改的文字"}
                   </div>
                 </div>
                 <p className="text-[0.74rem] leading-relaxed text-muted">
                   {interactionMode === "insert"
                     ? "自动继承附近文字样式；插入后可拖动，方向键微调。"
-                    : "点击页面中的任意一行文字开始修改。"}
+                    : interactionMode === "image"
+                      ? "支持 JPG、PNG、WebP、GIF、BMP；图片会先放在页面中央。"
+                      : "点击页面中的任意一行文字开始修改。"}
                 </p>
+                {interactionMode === "image" ? (
+                  <button type="button" className="btn btn-sm btn-primary btn-block" onClick={() => imageInputRef.current?.click()} disabled={imageLoading}>
+                    {imageLoading ? <LoaderCircle className="h-3.5 w-3.5 animate-spin-slow" /> : <ImagePlus className="h-3.5 w-3.5" />}
+                    {imageLoading ? "正在读取图片…" : "选择图片"}
+                  </button>
+                ) : null}
+                {ocrRunning ? (
+                  <div className="rounded-lg border border-line bg-paper2/60 p-2.5">
+                    <div className="flex items-center gap-2 text-[0.7rem] text-muted">
+                      <LoaderCircle className="h-3.5 w-3.5 shrink-0 animate-spin-slow text-accent" />
+                      <span className="min-w-0 flex-1 truncate">{ocrProgress.stage}</span>
+                      <span className="font-mono">{Math.round(ocrProgress.value * 100)}%</span>
+                    </div>
+                    <div className="mt-2 h-1 overflow-hidden rounded-full bg-line" role="progressbar" aria-label="OCR 识别进度" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(ocrProgress.value * 100)}>
+                      <div className="h-full bg-accent" style={{ width: `${ocrProgress.value * 100}%` }} />
+                    </div>
+                    <button type="button" className="mt-2 text-[0.68rem] text-muted hover:text-danger" onClick={() => ocrControllerRef.current?.abort()}>取消 OCR</button>
+                  </div>
+                ) : null}
                 {samplingKey ? (
                   <div className="flex items-center gap-2 text-[0.72rem] text-muted">
                     <LoaderCircle className="h-3.5 w-3.5 animate-spin-slow" /> 正在采样文字与背景颜色…
@@ -1119,8 +1514,11 @@ function EditTextStudio({ tool }: { tool: ToolDef }) {
           </div>
 
           {pageData && pageData.items.length === 0 ? (
-            <div className="border-b border-line bg-warnsoft px-4 py-2 text-[0.72rem] text-warn">
-              第 {currentPage + 1} 页没有文字层（可能是扫描页），不能修改原文，但仍可插入文字。
+            <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-line bg-warnsoft px-4 py-2 text-[0.72rem] text-warn">
+              <span>第 {currentPage + 1} 页是扫描页，可识别后修改，也可直接插入文字和图片。</span>
+              <button type="button" className="btn btn-sm btn-quiet" onClick={() => void recognizeScannedPages()} disabled={ocrRunning}>
+                <Sparkles className="h-3.5 w-3.5" /> OCR 识别扫描页并编辑
+              </button>
             </div>
           ) : null}
 
@@ -1170,7 +1568,8 @@ function EditTextStudio({ tool }: { tool: ToolDef }) {
                           type="button"
                           onClick={(e) => {
                             if (interactionMode === "insert") handleInsertPointer(e);
-                            else void handleSelectSegment(segIndex);
+                            else if (interactionMode === "replace") void handleSelectSegment(segIndex);
+                            else deselect();
                           }}
                           className={cn(
                             "absolute rounded-[2px] transition-colors",
@@ -1196,6 +1595,7 @@ function EditTextStudio({ tool }: { tool: ToolDef }) {
                     {draft?.mode === "insert" && draft.pageNumber === currentPage && !editMap.has(draft.id)
                       ? renderEditPreview(draft)
                       : null}
+                    {images.filter((image) => image.pageNumber === currentPage).map(renderImagePreview)}
                   </div>
                 </div>
               </div>
@@ -1206,7 +1606,7 @@ function EditTextStudio({ tool }: { tool: ToolDef }) {
           {textPages.length > 1 ? (
           <div className="flex shrink-0 gap-2 overflow-x-auto border-t border-line bg-panel p-2">
             {textPages.map((page, index) => {
-              const count = edits.filter((e) => e.pageNumber === index).length;
+              const count = edits.filter((e) => e.pageNumber === index).length + images.filter((image) => image.pageNumber === index).length;
               return (
                 <PageThumb
                   key={index}
@@ -1236,14 +1636,42 @@ function EditTextStudio({ tool }: { tool: ToolDef }) {
         <div className="panel order-3 min-h-0 overflow-y-auto p-3.5 lg:order-3">
           <div className="mb-2 flex items-center justify-between">
             <div className="text-[0.8rem] font-semibold text-ink">修改列表</div>
-            <span className="font-mono text-[0.64rem] text-muted">{edits.length} 项</span>
+            <span className="font-mono text-[0.64rem] text-muted">{totalEditCount} 项</span>
           </div>
-          {edits.length === 0 ? (
+          {totalEditCount === 0 ? (
             <div className="rounded-lg border border-dashed border-line px-3 py-5 text-center text-[0.72rem] text-muted">
               还没有修改。点击页面文字即可添加第一项。
             </div>
           ) : (
             <div className="space-y-1.5">
+              {images.map((image) => (
+                <div
+                  key={image.id}
+                  className={cn(
+                    "group flex items-center gap-2 rounded-lg border px-2.5 py-2 transition",
+                    selectedKey === image.id ? "border-accent/55 bg-accent/5" : "border-line bg-panel hover:border-linestrong",
+                  )}
+                >
+                  <button
+                    type="button"
+                    className="flex min-w-0 flex-1 items-center gap-2 text-left"
+                    onClick={() => {
+                      setDraft(null);
+                      setCurrentPage(image.pageNumber);
+                      setSelectedKey(image.id);
+                    }}
+                  >
+                    <img src={image.dataUrl} alt="" className="h-8 w-8 shrink-0 rounded border border-line object-cover" draggable={false} />
+                    <span className="min-w-0">
+                      <span className="block text-[0.62rem] text-muted">第 {image.pageNumber + 1} 页 · 图片</span>
+                      <span className="block truncate text-[0.72rem] text-ink">{image.name}</span>
+                    </span>
+                  </button>
+                  <button type="button" className="btn btn-icon btn-sm btn-ghost opacity-60 hover:!text-danger group-hover:opacity-100" onClick={() => removeImage(image.id)} aria-label={`移除图片 ${image.name}`}>
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              ))}
               {edits.map((edit) => (
                 <div
                   key={edit.id}
@@ -1286,18 +1714,20 @@ function EditTextStudio({ tool }: { tool: ToolDef }) {
               ))}
             </div>
           )}
-          {edits.length > 0 ? (
+          {totalEditCount > 0 ? (
             <button
               type="button"
               className="mt-2.5 text-[0.68rem] text-muted hover:text-danger"
               onClick={() => {
                 const snapshot = [...edits];
+                const imageSnapshot = [...images];
                 setEdits([]);
+                setImages([]);
                 deselect();
                 toast({
                   kind: "info",
-                  title: `已清空 ${snapshot.length} 项修改`,
-                  action: { label: "撤销", onClick: () => setEdits(snapshot) },
+                  title: `已清空 ${totalEditCount} 项修改`,
+                  action: { label: "撤销", onClick: () => { setEdits(snapshot); setImages(imageSnapshot); } },
                 });
               }}
             >
@@ -1322,18 +1752,18 @@ function EditTextStudio({ tool }: { tool: ToolDef }) {
           type="button"
           className="btn btn-primary"
           onClick={handleExport}
-          disabled={actionableEditCount === 0 || samplingKey !== null}
-          title={actionableEditCount === 0 ? "请先修改或插入文字" : "应用所有修改并导出"}
+          disabled={actionableEditCount === 0 || samplingKey !== null || imageLoading || ocrRunning}
+          title={actionableEditCount === 0 ? "请先修改文字或插入内容" : "应用所有修改并导出"}
         >
           <Zap className="h-4 w-4" />
-          {actionableEditCount === 0 ? "先修改或插入文字" : `生成修改后的 PDF（${actionableEditCount} 项）`}
+          {actionableEditCount === 0 ? "先修改或插入内容" : `生成修改后的 PDF（${actionableEditCount} 项）`}
         </button>
       </div>
 
       <ConfirmDialog
         open={confirmReset}
         title="放弃当前修改？"
-        description={`已添加的 ${edits.length} 项文字修改将丢失，原文件不受影响。`}
+        description={`已添加的 ${totalEditCount} 项修改将丢失，原文件不受影响。`}
         confirmLabel="放弃并重新选择"
         onCancel={() => setConfirmReset(false)}
         onConfirm={resetProject}

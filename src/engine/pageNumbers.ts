@@ -60,7 +60,7 @@ export async function addPageNumbers(
   const needsCjk = /[^\u0000-\u00ff]/.test(sample);
   if (options.fontBytes) {
     doc.registerFontkit(fontkit);
-    font = await doc.embedFont(options.fontBytes, { subset: true });
+    font = await doc.embedFont(options.fontBytes, { subset: false });
   } else if (needsCjk) {
     throw new AppError("页码格式包含中文字符，需要加载内置字体。", "FONT_REQUIRED");
   } else {

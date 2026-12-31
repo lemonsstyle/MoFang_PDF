@@ -3,8 +3,9 @@ import fontkit from "@pdf-lib/fontkit";
 import { AppError } from "../lib/rpc";
 import type { StandardFontName, TextBounds } from "../lib/types";
 import { loadPdf, savePdf } from "./pdfOps";
+import { hasNonLatin } from "./fonts";
 import { removeTextInRegions, viewportRectToUserBounds } from "./contentStream";
-import { drawViewText, getPageGeometry, viewToUser } from "./pageGeometry";
+import { drawCenteredImage, drawViewText, getPageGeometry, viewToUser } from "./pageGeometry";
 
 export type TextEditFontKey = "sans" | "sans-bold" | "serif" | "serif-bold";
 
@@ -12,6 +13,8 @@ export interface TextEditSpec {
   /** 0-based page index. */
   pageNumber: number;
   mode?: "replace" | "insert";
+  /** Scanned OCR lines must cover the original bitmap instead of removing a text operator. */
+  forceCover?: boolean;
   /** Original text run bounds in PDF.js viewport coordinates (scale 1, y down). */
   bounds: TextBounds;
   /** Baseline anchor x in viewport coordinates. */
@@ -41,6 +44,14 @@ export interface TextEditSpec {
   pageRotation: number;
 }
 
+export interface ImageEditSpec {
+  pageNumber: number;
+  bounds: TextBounds;
+  imageBytes: Uint8Array;
+  imageMime: "image/png" | "image/jpeg";
+  name?: string;
+}
+
 export interface TextEditResult {
   index: number;
   page: number;
@@ -56,6 +67,7 @@ export interface ApplyTextEditsResult {
   bytes: Uint8Array;
   results: TextEditResult[];
   removedOps: number;
+  imageCount: number;
 }
 
 function wrapText(text: string, font: PDFFont, size: number, maxWidth: number): string[] {
@@ -70,24 +82,21 @@ function wrapText(text: string, font: PDFFont, size: number, maxWidth: number): 
       continue;
     }
     let current = "";
-    let lastBreak = -1;
     for (let i = 0; i < paragraph.length; i++) {
       const ch = paragraph[i];
       const candidate = current + ch;
       if (font.widthOfTextAtSize(candidate, size) > maxWidth && current.length > 0) {
-        // Prefer breaking at the last space for Latin sentences.
-        if (lastBreak > 0 && /[A-Za-z0-9]/.test(ch) && /[A-Za-z0-9]/.test(paragraph[lastBreak - 1] || "")) {
-          lines.push(current.slice(0, lastBreak).trimEnd());
-          current = current.slice(lastBreak) + ch;
+        const lastSpace = current.lastIndexOf(" ");
+        if (lastSpace > 0 && /[A-Za-z0-9]/.test(ch) && /[A-Za-z0-9]/.test(current[lastSpace - 1] || "")) {
+          lines.push(current.slice(0, lastSpace).trimEnd());
+          current = current.slice(lastSpace + 1) + ch;
         } else {
           lines.push(current);
           current = ch;
         }
-        lastBreak = -1;
       } else {
         current = candidate;
       }
-      if (ch === " ") lastBreak = current.length;
     }
     if (current) lines.push(current);
   }
@@ -103,8 +112,9 @@ export async function applyTextEdits(
   edits: TextEditSpec[],
   fontBytes: Partial<Record<TextEditFontKey, Uint8Array>>,
   originalFonts: Record<string, Uint8Array> = {},
+  images: ImageEditSpec[] = [],
 ): Promise<ApplyTextEditsResult> {
-  if (edits.length === 0) throw new AppError("还没有任何文字修改。", "NO_EDITS");
+  if (edits.length === 0 && images.length === 0) throw new AppError("还没有任何修改。", "NO_EDITS");
   const doc = await loadPdf(pdfBytes);
   doc.registerFontkit(fontkit);
   const pages = doc.getPages();
@@ -136,7 +146,7 @@ export async function applyTextEdits(
         }
         let font = embedded.get(cacheKey);
         if (!font) {
-          font = await doc.embedFont(original, { subset: true });
+          font = await doc.embedFont(original, { subset: false });
           embedded.set(cacheKey, font);
         }
         font.encodeText(edit.newText);
@@ -160,10 +170,22 @@ export async function applyTextEdits(
         // The original font may not cover CJK or other newly inserted glyphs.
       }
     }
+    if (!hasNonLatin(edit.newText)) {
+      const standard = edit.fontKey.startsWith("serif")
+        ? edit.fontKey.endsWith("bold") ? StandardFonts.TimesRomanBold : StandardFonts.TimesRoman
+        : edit.fontKey.endsWith("bold") ? StandardFonts.HelveticaBold : StandardFonts.Helvetica;
+      const cacheKey = `standard:${standard}`;
+      let font = embedded.get(cacheKey);
+      if (!font) {
+        font = await doc.embedFont(standard);
+        embedded.set(cacheKey, font);
+      }
+      return { font, source: "standard" };
+    }
     if (embedded.has(edit.fontKey)) return { font: embedded.get(edit.fontKey)!, source: "fallback" };
     const bytes = fontBytes[edit.fontKey];
     if (!bytes) throw new AppError("缺少可嵌入的中文字体资源。", "FONT_MISSING");
-    const font = await doc.embedFont(bytes, { subset: true });
+    const font = await doc.embedFont(bytes, { subset: false });
     embedded.set(edit.fontKey, font);
     return { font, source: "fallback" };
   };
@@ -177,7 +199,7 @@ export async function applyTextEdits(
   for (const [pageNumber, indices] of byPage.entries()) {
     const page = pages[pageNumber];
     if (!page) continue;
-    const replaceIndices = indices.filter((i) => edits[i].mode !== "insert");
+    const replaceIndices = indices.filter((i) => edits[i].mode !== "insert" && !edits[i].forceCover);
     const targets = replaceIndices.map((i) => {
       const edit = edits[i];
       return viewportRectToUserBounds(edit.viewportTransform, edit.bounds);
@@ -217,12 +239,14 @@ export async function applyTextEdits(
       const editIndex = indices[k];
       const edit = edits[editIndex];
       const inserting = edit.mode === "insert";
-      const objectRemoved = !inserting && removal.supported && removal.removed.get(editIndex);
+      const objectRemoved = !inserting && !edit.forceCover && removal.supported && removal.removed.get(editIndex);
       let mode: TextEditResult["mode"] = inserting ? "insert" : objectRemoved ? "object" : "cover";
       const messages: string[] = [];
       if (!inserting && !objectRemoved) {
-        if (!removal.supported && removal.reason) messages.push(`对象级移除不可用（${removal.reason}），已回退为背景覆盖`);
-        else messages.push("未能完整移除原文字算子，已回退为背景覆盖");
+        if (!edit.forceCover) {
+          if (!removal.supported && removal.reason) messages.push(`对象级移除不可用（${removal.reason}），已回退为背景覆盖`);
+          else messages.push("未能完整移除原文字算子，已回退为背景覆盖");
+        }
         // Draw cover rectangle in visible coords mapped to user-space axis-aligned rect
         const vx0 = edit.bounds.x0;
         const vx1 = edit.bounds.x1;
@@ -340,5 +364,34 @@ export async function applyTextEdits(
     }
   }
 
-  return { bytes: await savePdf(doc), results, removedOps: removedOpsTotal };
+  let imageCount = 0;
+  for (const imageEdit of images) {
+    const page = pages[imageEdit.pageNumber];
+    if (!page) throw new AppError(`第 ${imageEdit.pageNumber + 1} 页不存在，无法插入图片。`, "IMAGE_PAGE");
+    try {
+      const image = imageEdit.imageMime === "image/jpeg"
+        ? await doc.embedJpg(imageEdit.imageBytes)
+        : await doc.embedPng(imageEdit.imageBytes);
+      const width = Math.max(1, imageEdit.bounds.x1 - imageEdit.bounds.x0);
+      const height = Math.max(1, imageEdit.bounds.y1 - imageEdit.bounds.y0);
+      const g = getPageGeometry(page);
+      drawCenteredImage(page, g, {
+        image,
+        width,
+        height,
+        opacity: 1,
+        visualRotation: 0,
+        centerX: (imageEdit.bounds.x0 + imageEdit.bounds.x1) / 2,
+        centerY: g.viewHeight - (imageEdit.bounds.y0 + imageEdit.bounds.y1) / 2,
+      });
+      imageCount++;
+    } catch (error) {
+      throw new AppError(
+        `无法插入图片「${imageEdit.name || "未命名图片"}」：${error instanceof Error ? error.message : "图片格式无效"}`,
+        "IMAGE_EMBED",
+      );
+    }
+  }
+
+  return { bytes: await savePdf(doc), results, removedOps: removedOpsTotal, imageCount };
 }

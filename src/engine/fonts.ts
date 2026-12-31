@@ -23,7 +23,7 @@ export function hasNonLatin(text: string | undefined): boolean {
 /** Fetch a bundled CJK font inside browser/worker contexts (cached). */
 export function loadFont(key: TextEditFontKey): Promise<Uint8Array> {
   if (!cache.has(key)) {
-    const url = FONT_FILES[key];
+    const url = new URL(`..${FONT_FILES[key]}`, globalThis.location.href).href;
     const promise = fetch(url)
       .then(async (res) => {
         if (!res.ok) throw new Error(`字体加载失败：${url}`);

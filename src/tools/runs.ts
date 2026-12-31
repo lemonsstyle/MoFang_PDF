@@ -6,7 +6,7 @@ import { convertCall, extractText, PdfiumSession, recognizeImages } from "../lib
 import type { JobReport, OutputFile, PageTextData, ToolId, ToolRunInput, ToolRunResult } from "../lib/types";
 import { pageToText } from "../engine/textLayout";
 import { extractTablesFromPages, textRowsFromPages, type ExtractedTable } from "../engine/tableExtract";
-import type { TextEditSpec } from "../engine/textEdit";
+import type { ImageEditSpec, TextEditSpec } from "../engine/textEdit";
 import type { XlsxSheet } from "../engine/xlsxWriter";
 import type { StampItem } from "../engine/forms";
 import type { WatermarkOptions } from "../engine/watermark";
@@ -911,7 +911,8 @@ async function runEditText({ files, config, ctx }: ToolRunInput): Promise<ToolRu
   const file = requireFile({ files, config, ctx });
   const c = cfg(config);
   const edits: TextEditSpec[] = c.edits || [];
-  if (edits.length === 0) throw new AppError("还没有任何文字修改。", "NO_EDITS");
+  const images: ImageEditSpec[] = c.images || [];
+  if (edits.length === 0 && images.length === 0) throw new AppError("还没有任何修改。", "NO_EDITS");
   const bytes = await fileBytes(file);
   const fontKeys = [...new Set(edits.map((e) => e.fontKey))];
   ctx.progress(0.12, "重写文字对象");
@@ -919,19 +920,22 @@ async function runEditText({ files, config, ctx }: ToolRunInput): Promise<ToolRu
     bytes: Uint8Array;
     results: { index: number; page: number; mode: "insert" | "object" | "cover" | "failed"; message?: string; lines: string[]; fontSize: number; fontName?: string }[];
     removedOps: number;
+    imageCount: number;
   }>(
     "textEdit.apply",
-    { bytes, edits, fontKeys, originalFonts: c.originalFonts || {} },
+    { bytes, edits, images, fontKeys, originalFonts: c.originalFonts || {} },
     { signal: ctx.signal, onProgress: (p, s) => ctx.progress(0.12 + 0.84 * p, s || "写入修改"), transfer: true },
   );
   const name = applyNameTemplate(c.outName || "{name}-已编辑", file.name, { ext: "pdf" });
   const insertCount = result.results.filter((r) => r.mode === "insert").length;
   const objectCount = result.results.filter((r) => r.mode === "object").length;
-  const coverCount = result.results.filter((r) => r.mode === "cover").length;
+  const coverCount = result.results.filter((r) => r.mode === "cover" && !edits[r.index]?.forceCover).length;
   const failedCount = result.results.filter((r) => r.mode === "failed").length;
+  const totalCount = edits.length + result.imageCount;
+  const scanCount = edits.filter((edit) => edit.forceCover).length;
   const notes: JobReport["notes"] = [];
   for (const r of result.results) {
-    if (r.mode === "cover" && r.message) {
+    if (r.mode === "cover" && r.message && !edits[r.index]?.forceCover) {
       notes.push({ kind: "warn", text: `第 ${r.page + 1} 页「${edits[r.index]?.originalText?.slice(0, 20) || ""}」：${r.message}` });
     }
     if (r.mode === "failed") {
@@ -941,18 +945,28 @@ async function runEditText({ files, config, ctx }: ToolRunInput): Promise<ToolRu
   if (notes.length === 0) {
     notes.push({
       kind: "success",
-      text: insertCount > 0
-        ? "文字修改与新增内容已写入，新增文字未移除或遮盖下方原内容。"
-        : "所有修改均以对象级方式完成：移除原文字算子并重新排版，原背景保持不变。",
+      text: scanCount > 0
+        ? "扫描页已在原 PDF 上完成背景覆盖与文字重写，未修改的扫描内容保持不变。"
+        : result.imageCount > 0
+          ? "文字与图片已写入，插入内容未移除或遮盖下方原对象。"
+        : insertCount > 0
+          ? "文字修改与新增内容已写入，新增文字未移除或遮盖下方原内容。"
+          : "所有修改均以对象级方式完成：移除原文字算子并重新排版，原背景保持不变。",
     });
   }
   return {
     outputs: [outputFromBytes(name, result.bytes, MIME.pdf)],
     report: {
-      summary: `已应用 ${edits.length} 项文字修改（${objectCount} 项对象级重写，${insertCount} 项新增文字，${coverCount} 项背景覆盖${failedCount ? `，${failedCount} 项失败` : ""}）`,
+      summary: scanCount > 0
+        ? `已在原 PDF 上重写 ${scanCount} 行扫描文字${failedCount ? `，${failedCount} 项失败` : ""}`
+        : result.imageCount > 0
+          ? `已应用 ${totalCount} 项修改（${objectCount} 项对象级重写，${insertCount} 项新增文字，${result.imageCount} 项图片，${coverCount} 项背景覆盖${failedCount ? `，${failedCount} 项失败` : ""}）`
+          : `已应用 ${edits.length} 项文字修改（${objectCount} 项对象级重写，${insertCount} 项新增文字，${coverCount} 项背景覆盖${failedCount ? `，${failedCount} 项失败` : ""}）`,
       stats: [
-        { label: "修改项", value: `${edits.length} 项` },
+        { label: "修改项", value: `${totalCount} 项` },
         { label: "对象级重写", value: `${objectCount} 项` },
+        ...(scanCount > 0 ? [{ label: "扫描文字重写", value: `${scanCount} 项` }] : []),
+        ...(result.imageCount > 0 ? [{ label: "插入图片", value: `${result.imageCount} 项` }] : []),
         { label: "新增文字", value: `${insertCount} 项` },
         { label: "覆盖回退", value: `${coverCount} 项` },
         { label: "移除原子算子", value: `${result.removedOps} 个` },

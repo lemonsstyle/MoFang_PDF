@@ -1,8 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
-import { PDFDocument, StandardFonts, rgb, degrees } from "pdf-lib";
+import { PDFDocument, PDFName, PDFRawStream, StandardFonts, rgb, degrees } from "pdf-lib";
 import fontkit from "@pdf-lib/fontkit";
 import { applyTextEdits, type TextEditSpec } from "../../src/engine/textEdit";
+import { ocrLinesToPageItems } from "../../src/engine/ocrLayout";
+import { buildLineSegments } from "../../src/engine/textLayout";
 import { removeTextInRegions } from "../../src/engine/contentStream";
 import { loadPdf } from "../../src/engine/pdfOps";
 import { addWatermark } from "../../src/engine/watermark";
@@ -16,7 +18,7 @@ import {
   viewportToUser,
 } from "../../src/engine/pageGeometry";
 import { compressLossless } from "../../src/engine/compress";
-import { makeTextPdf, pdfText, loadCjkFont } from "./helpers";
+import { makeTextPdf, pdfText, loadCjkFont, getPdfium } from "./helpers";
 
 const font = loadCjkFont();
 
@@ -52,6 +54,29 @@ function makeEdit(overrides: Partial<TextEditSpec>): TextEditSpec {
   };
 }
 
+describe("OCR layout editing", () => {
+  it("maps OCR pixel boxes to exact editable PDF line bounds", () => {
+    const items = ocrLinesToPageItems([
+      { text: "Recognized line", confidence: 96, bbox: { x0: 100, y0: 50, x1: 300, y1: 100 } },
+    ], 400, 200, 200, 100);
+    const page = {
+      pageNumber: 0,
+      width: 200,
+      height: 100,
+      rotation: 0,
+      items,
+      styles: { OCR: { fontFamily: "sans-serif" } },
+      viewportTransform: [1, 0, 0, -1, 0, 100] as [number, number, number, number, number, number],
+    };
+    const [segment] = buildLineSegments(page);
+    expect(segment.text).toBe("Recognized line");
+    expect(segment.x0).toBe(50);
+    expect(segment.x1).toBe(150);
+    expect(segment.yTop).toBe(25);
+    expect(segment.yBottom).toBe(50);
+  });
+});
+
 describe("content stream text editing", () => {
   it("removes the original text operator and writes new text", async () => {
     const { bytes } = await makeEditFixture();
@@ -77,6 +102,33 @@ describe("content stream text editing", () => {
     const texts = await pdfText(result.bytes);
     expect(texts[0]).toContain("你好，墨方 PDF");
     expect(texts[0]).not.toContain("Alpha One");
+  });
+
+  it("renders bundled CJK glyphs as visible pixels, not only extractable text", async () => {
+    const doc = await PDFDocument.create();
+    doc.addPage([400, 300]);
+    const bytes = await doc.save();
+    const result = await applyTextEdits(bytes, [makeEdit({
+      mode: "insert",
+      originalText: "",
+      newText: "发票号码",
+      standardFont: undefined,
+      embeddedFontId: undefined,
+    })], { sans: font });
+    const pdfium = await getPdfium();
+    const output = await pdfium.loadDocument(result.bytes);
+    const page = output.getPage(0);
+    try {
+      const rendered = await page.render({ scale: 1 });
+      let darkPixels = 0;
+      for (let i = 0; i < rendered.data.length; i += 4) {
+        if (rendered.data[i] < 100 && rendered.data[i + 1] < 100 && rendered.data[i + 2] < 100) darkPixels++;
+      }
+      expect(darkPixels).toBeGreaterThan(100);
+    } finally {
+      page.close();
+      output.destroy();
+    }
   });
 
   it("reuses the original standard font and falls back only for uncovered glyphs", async () => {
@@ -118,6 +170,42 @@ describe("content stream text editing", () => {
     expect(text).toContain("Inserted Note");
     expect(text).toContain("Beta Two");
     expect(text).not.toContain("Alpha One");
+  });
+
+  it("embeds an inserted image without removing page text", async () => {
+    const { bytes } = await makeEditFixture();
+    const imageBytes = new Uint8Array(readFileSync(new URL("../fixtures/scan-en.png", import.meta.url)));
+    const result = await applyTextEdits(bytes, [], {}, {}, [{
+      pageNumber: 0,
+      bounds: { x0: 180, y0: 30, x1: 300, y1: 150 },
+      imageBytes,
+      imageMime: "image/png",
+      name: "scan-en.png",
+    }]);
+    expect(result.imageCount).toBe(1);
+    expect(result.results).toEqual([]);
+    const doc = await PDFDocument.load(result.bytes);
+    const embeddedImages = doc.context.enumerateIndirectObjects().filter(([, object]) =>
+      object instanceof PDFRawStream && object.dict.get(PDFName.of("Subtype")) === PDFName.of("Image")
+    );
+    expect(embeddedImages).toHaveLength(1);
+    const text = (await pdfText(result.bytes))[0];
+    expect(text).toContain("Alpha One");
+    expect(text).toContain("Beta Two");
+  });
+
+  it("covers an OCR-scanned line instead of removing nonexistent text operators", async () => {
+    const { bytes } = await makeEditFixture();
+    const result = await applyTextEdits(bytes, [makeEdit({
+      forceCover: true,
+      newText: "Corrected scan",
+      standardFont: StandardFonts.Helvetica,
+    })], { sans: font });
+    expect(result.results[0].mode).toBe("cover");
+    expect(result.removedOps).toBe(0);
+    const text = (await pdfText(result.bytes))[0];
+    expect(text).toContain("Corrected scan");
+    expect(text).toContain("Beta Two");
   });
 
   it("shrink-to-fit keeps long replacement on one line", async () => {
