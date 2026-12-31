@@ -1,10 +1,12 @@
 import type { TextEditFontKey } from "./textEdit";
 
 export const FONT_FILES: Record<TextEditFontKey, string> = {
-  sans: "/fonts/NotoSansSC-Regular.otf",
-  "sans-bold": "/fonts/NotoSansSC-Bold.otf",
-  serif: "/fonts/NotoSerifSC-Regular.otf",
-  "serif-bold": "/fonts/NotoSerifSC-Bold.otf",
+  sans: "/fonts/NotoSansSC-Regular.ttf",
+  "sans-bold": "/fonts/NotoSansSC-Bold.ttf",
+  serif: "/fonts/NotoSerifSC-Regular.ttf",
+  "serif-bold": "/fonts/NotoSerifSC-Bold.ttf",
+  kai: "/fonts/LXGWWenKai-Regular.ttf",
+  fangsong: "/fonts/ZhuqueFangSong-Regular.ttf",
 };
 
 export const FONT_LABELS: Record<TextEditFontKey, string> = {
@@ -12,6 +14,8 @@ export const FONT_LABELS: Record<TextEditFontKey, string> = {
   "sans-bold": "黑体 · 加粗",
   serif: "宋体 · 常规",
   "serif-bold": "宋体 · 加粗",
+  kai: "楷体 · 文楷",
+  fangsong: "仿宋 · 朱雀",
 };
 
 const cache = new Map<TextEditFontKey, Promise<Uint8Array>>();
@@ -20,7 +24,7 @@ export function hasNonLatin(text: string | undefined): boolean {
   return !!text && /[^\u0000-\u00ff]/.test(text);
 }
 
-/** Fetch a bundled CJK font inside browser/worker contexts (cached). */
+/** Fetch a bundled CJK TTF font inside browser/worker contexts (lazy, cached). */
 export function loadFont(key: TextEditFontKey): Promise<Uint8Array> {
   if (!cache.has(key)) {
     const url = new URL(`..${FONT_FILES[key]}`, globalThis.location.href).href;

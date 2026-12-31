@@ -257,7 +257,11 @@ export interface TextRun {
   quoteAc?: number;
   bytes: Uint8Array;
   codes: CodeGlyph[];
+  /** UTF-16 start offset of each code's decoded text within `text`. */
+  codeCharStart: number[];
   text: string;
+  renderingMode: number;
+  clipped: boolean;
   fontName: string;
   codec: FontCodec;
   fontSize: number;
@@ -428,6 +432,8 @@ export function indexPageTextObjects(doc: PDFDocument, page: PDFPage): PageTextI
       hScale: number;
       leading: number;
       rise: number;
+      renderMode: number;
+      clipped: boolean;
       color: { r: number; g: number; b: number };
     }
     let gs: GState = {
@@ -438,9 +444,12 @@ export function indexPageTextObjects(doc: PDFDocument, page: PDFPage): PageTextI
       hScale: 1,
       leading: 0,
       rise: 0,
+      renderMode: 0,
+      clipped: false,
       color: { r: 0, g: 0, b: 0 },
     };
     const gsStack: GState[] = [];
+    let pendingClip = false;
     let tm: Matrix = [...IDENTITY] as Matrix;
     let tlm: Matrix = [...IDENTITY] as Matrix;
     const operands: Token[] = [];
@@ -478,6 +487,9 @@ export function indexPageTextObjects(doc: PDFDocument, page: PDFPage): PageTextI
       const descentText = codec ? (codec.descent / 1000) * fontSize : -0.2 * fontSize;
 
       const chunks: Uint8Array[] = [];
+      const codeStrings: string[] = [];
+      const codeCharStart: number[] = [];
+      let decodedLength = 0;
       let byteOffsetInRun = 0;
 
       for (const group of groups) {
@@ -509,6 +521,10 @@ export function indexPageTextObjects(doc: PDFDocument, page: PDFPage): PageTextI
               advanceText: advance,
               centerUser: applyM(base, cursor + glyphW / 2, gs.rise + (ascentText + descentText) / 2),
             });
+            const codeText = codec ? codec.decodeBytes(groupBytes.subarray(bi, bi + bcl)) : "";
+            codeStrings.push(codeText);
+            codeCharStart.push(decodedLength);
+            decodedLength += codeText.length;
             cursor += advance;
           }
           byteOffsetInRun += groupBytes.length;
@@ -564,7 +580,10 @@ export function indexPageTextObjects(doc: PDFDocument, page: PDFPage): PageTextI
         quoteAc: info.quoteAc,
         bytes: combinedBytes,
         codes,
-        text: codec.decodeBytes(combinedBytes),
+        codeCharStart,
+        text: codeStrings.join(""),
+        renderingMode: gs.renderMode,
+        clipped: gs.clipped,
         fontName: gs.fontName!,
         codec,
         fontSize,
@@ -660,6 +679,19 @@ export function indexPageTextObjects(doc: PDFDocument, page: PDFPage): PageTextI
             if (v !== undefined) gs.rise = v;
             break;
           }
+          case "Tr": {
+            const v = num(operands[operands.length - 1]);
+            if (v !== undefined) gs.renderMode = v;
+            break;
+          }
+          case "W":
+          case "W*":
+            pendingClip = true;
+            break;
+          case "n":
+            if (pendingClip) gs.clipped = true;
+            pendingClip = false;
+            break;
           case "rg":
           case "g":
           case "k":
@@ -696,7 +728,7 @@ export function indexPageTextObjects(doc: PDFDocument, page: PDFPage): PageTextI
             const bytesVal = strBytes(operands[operands.length - 1]);
             const tok = operands[operands.length - 1];
             if (bytesVal && tok) {
-              processTextShow([{ bytes: bytesVal }], {
+              processTextShow([{ bytes: bytesVal, tokenStart: tok.start, tokenEnd: tok.end }], {
                 opName: op, operandStart, opEnd,
                 stringTokenStart: tok.start, stringTokenEnd: tok.end, isQuote: 0,
               });
@@ -737,7 +769,7 @@ export function indexPageTextObjects(doc: PDFDocument, page: PDFPage): PageTextI
             tlm = multiply([1, 0, 0, 1, 0, -gs.leading], tlm);
             tm = [...tlm] as Matrix;
             if (bytesVal && tok) {
-              processTextShow([{ bytes: bytesVal }], {
+              processTextShow([{ bytes: bytesVal, tokenStart: tok.start, tokenEnd: tok.end }], {
                 opName: op, operandStart, opEnd,
                 stringTokenStart: tok.start, stringTokenEnd: tok.end, isQuote: 1,
               });
@@ -754,7 +786,7 @@ export function indexPageTextObjects(doc: PDFDocument, page: PDFPage): PageTextI
             tlm = multiply([1, 0, 0, 1, 0, -gs.leading], tlm);
             tm = [...tlm] as Matrix;
             if (bytesVal && tok) {
-              processTextShow([{ bytes: bytesVal }], {
+              processTextShow([{ bytes: bytesVal, tokenStart: tok.start, tokenEnd: tok.end }], {
                 opName: op, operandStart, opEnd,
                 stringTokenStart: tok.start, stringTokenEnd: tok.end, isQuote: 2, quoteAw: aw, quoteAc: ac,
               });
@@ -844,8 +876,10 @@ export function runMatchScore(run: TextRun, targetUser: TextBounds, expectedText
   const cx = (run.bounds.x0 + run.bounds.x1) / 2;
   const cy = (run.bounds.y0 + run.bounds.y1) / 2;
   const centerInside = cx >= targetUser.x0 && cx <= targetUser.x1 && cy >= targetUser.y0 && cy <= targetUser.y1;
+  const invisible = run.renderingMode === 3 || run.renderingMode === 7;
   let score = ratio * 2;
   if (centerInside) score += 0.5;
+  if (invisible) score -= 0.9;
   if (score < 0.2) return 0;
   if (expectedText) {
     const norm = (s: string) => s.replace(/\s+/g, "");
@@ -890,6 +924,16 @@ export function runCodeRangeForTarget(run: TextRun, targetUser: TextBounds): { c
     if (cp >= tMin - tol && cp <= tMax + tol) indices.push(i);
   }
   if (indices.length === 0) return { c0: 0, c1: 0 };
-  return { c0: indices[0], c1: indices[indices.length - 1] + 1 };
+  let c0 = indices[0];
+  let c1 = indices[indices.length - 1] + 1;
+  const codeTextAt = (i: number) => {
+    const s = run.codeCharStart[i] ?? 0;
+    const e = i + 1 < run.codeCharStart.length ? run.codeCharStart[i + 1] : run.text.length;
+    return run.text.slice(s, e);
+  };
+  const isWordChar = (s: string) => /^[A-Za-z0-9_'’-]$/.test(s);
+  while (c0 > 0 && isWordChar(codeTextAt(c0)) && isWordChar(codeTextAt(c0 - 1))) c0--;
+  while (c1 < n && isWordChar(codeTextAt(c1 - 1)) && isWordChar(codeTextAt(c1))) c1++;
+  return { c0, c1 };
 }
 

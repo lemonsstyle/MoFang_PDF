@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { unzipSync, strFromU8 } from "fflate";
-import type { PageTextData, PageTextItem } from "../../src/lib/types";
+import type { PageTextData, PageTextItem, TextRunStyleInfo } from "../../src/lib/types";
 import {
   buildLineSegments,
   detectColumnSplit,
@@ -8,6 +8,7 @@ import {
   orderSegments,
   pageToText,
   segmentsToParagraphs,
+  splitSegmentByRunStyles,
 } from "../../src/engine/textLayout";
 import { extractTablesFromPage, textRowsFromPages } from "../../src/engine/tableExtract";
 import { buildXlsx } from "../../src/engine/xlsxWriter";
@@ -56,6 +57,40 @@ describe("text layout", () => {
     expect(segments).toHaveLength(3);
     expect(segments[0].text).toBe("Hello World");
     expect(segments.some((s) => s.text === "Right column")).toBe(true);
+  });
+
+  it("splits adjacent fields at real colour boundaries without splitting same-style text", () => {
+    const page: PageTextData = {
+      pageNumber: 0,
+      width: 300,
+      height: 200,
+      rotation: 0,
+      styles,
+      viewportTransform: [1, 0, 0, -1, 0, 200],
+      items: [item("A", 50, 100, 12, 10), item("B", 60, 100, 12, 10)],
+    };
+    const merged = buildLineSegments(page)[0];
+    const run = (id: string, text: string, x0: number, color: { r: number; g: number; b: number }): TextRunStyleInfo => ({
+      id,
+      text,
+      baseFont: "SameFont",
+      flags: 0,
+      bold: false,
+      italic: false,
+      serif: false,
+      color,
+      fontSize: 12,
+      angle: 0,
+      bounds: { x0, y0: 90, x1: x0 + 10, y1: 102 },
+      baseline: { x: x0, y: 100 },
+    });
+    const red = { r: 1, g: 0, b: 0 };
+    const blue = { r: 0, g: 0, b: 1 };
+    const parts = splitSegmentByRunStyles(merged, [run("a", "A", 50, red), run("b", "B", 60, blue)]);
+    expect(parts.map((part) => part.segment.text)).toEqual(["A", "B"]);
+    expect(parts.map((part) => part.style?.color)).toEqual([red, blue]);
+    expect(parts.map((part) => part.style?.runIds)).toEqual([["a"], ["b"]]);
+    expect(splitSegmentByRunStyles(merged, [run("a", "A", 50, blue), run("b", "B", 60, blue)])).toHaveLength(1);
   });
 
   it("preserves explicit whitespace without adding duplicate spaces", () => {

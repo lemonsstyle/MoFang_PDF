@@ -17,11 +17,19 @@ Mofang PDF (墨方 PDF) is distributed under the MIT License (see `LICENSE`). It
 | `@dnd-kit/*` | 6.x / 10.x / 3.x | MIT | Drag-and-drop sorting | https://dndkit.com/ |
 | `lucide-react` | 1.x | ISC | Icons | https://lucide.dev/ |
 | `react`, `react-dom`, `react-router-dom` | 19.x / 7.x | MIT | UI runtime & routing | https://react.dev/ |
-| Noto Sans CJK / Noto Serif CJK (subsetted) | 2022 | SIL OFL 1.1 | Embedded CJK fonts (`public/fonts/*.otf`) | https://github.com/notofonts/noto-cjk |
+| Noto Sans SC / Noto Serif SC (subsetted) | 2022 | SIL OFL 1.1 | Embedded CJK fonts (`public/fonts/*.ttf`) | https://github.com/notofonts/noto-cjk |
 | Newsreader, IBM Plex Mono (`@fontsource/*`) | 5.x | SIL OFL 1.1 | UI Latin fonts | https://fontsource.org/ |
 
 Build/test tooling (not shipped at runtime): Vite, Tailwind CSS, TypeScript, Vitest, Playwright, tsx — MIT / Apache-2.0.
 
 Notes:
 - Bundled assets include copies of PDFium, Tesseract.js core, and their language data. See `node_modules/@hyzyla/pdfium/THIRD_PARTY_NOTICES.md` and `node_modules/tesseract.js/LICENSE.md` for full upstream notices.
-- The Noto CJK fonts in `public/fonts/` are subsetted (GB2312 + common punctuation/symbols); they remain under the SIL Open Font License 1.1.
+- The Noto SC fonts in `public/fonts/` cover CJK Unified Ideographs and Extension A plus common punctuation/symbols; LXGW WenKai and Zhuque FangSong cover GB2312. They remain under the SIL Open Font License 1.1.
+
+## Bundled fallback fonts (in `public/fonts/*.ttf`, SIL Open Font License 1.1)
+
+- Noto Sans SC / Noto Serif SC subsets — Google Fonts / Adobe (`@expo-google-fonts/noto-sans-sc`, `@expo-google-fonts/noto-serif-sc`), OFL-1.1.
+- LXGW WenKai subset (`LXGWWenKai-Regular.ttf`) — LXGW WenKai Project, based on Klee One by FONTDASU, OFL-1.1.
+- Zhuque FangSong subset (`ZhuqueFangSong-Regular.ttf`) — Copyright 2023 JadeFoci (璇玑造字), OFL-1.1.
+
+Full license text and copyright notices ship alongside the fonts in `public/fonts/LICENSE-FONTS.txt`.

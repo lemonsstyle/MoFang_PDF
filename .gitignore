@@ -3,6 +3,7 @@ node_modules/
 test-results/
 playwright-report/
 tests/artifacts/
+test_pdf/
 *.log
 extension/dist/
 extension/releases/

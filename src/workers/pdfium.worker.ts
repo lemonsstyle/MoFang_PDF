@@ -29,7 +29,7 @@ const MAX_PIXELS = 60_000_000;
 const MAX_EDGE = 12000;
 
 serveWorker({
-  async open(payload: { bytes: ArrayBuffer; password?: string }) {
+  async open(payload: { bytes: ArrayBuffer; password?: string; lazySizes?: boolean }) {
     const library = await getLibrary();
     let doc: PDFiumDocument;
     try {
@@ -43,7 +43,8 @@ serveWorker({
     }
     const pageCount = doc.getPageCount();
     const sizes: { width: number; height: number }[] = [];
-    for (let i = 0; i < pageCount; i++) {
+    const sizePages = payload.lazySizes ? Math.min(1, pageCount) : pageCount;
+    for (let i = 0; i < sizePages; i++) {
       const page = doc.getPage(i);
       try {
         const size = page.getOriginalSize();
@@ -54,6 +55,9 @@ serveWorker({
       } finally {
         page.close();
       }
+    }
+    if (payload.lazySizes) {
+      for (let i = sizes.length; i < pageCount; i++) sizes.push({ width: 0, height: 0 });
     }
     const docId = `doc-${nextDocId++}`;
     documents.set(docId, { doc, sizes });
@@ -77,7 +81,17 @@ serveWorker({
     if (payload.pageIndex < 0 || payload.pageIndex >= record.sizes.length) {
       throw new AppError("页码超出范围。", "BAD_PAGE");
     }
-    const base = record.sizes[payload.pageIndex];
+    let base = record.sizes[payload.pageIndex];
+    if (base.width <= 0 || base.height <= 0) {
+      const page = record.doc.getPage(payload.pageIndex);
+      try {
+        const size = page.getOriginalSize();
+        base = { width: Math.round(size.originalWidth), height: Math.round(size.originalHeight) };
+        record.sizes[payload.pageIndex] = base;
+      } finally {
+        page.close();
+      }
+    }
     let scale = Math.max(0.05, payload.scale || 1);
     const pxW = base.width * scale;
     const pxH = base.height * scale;

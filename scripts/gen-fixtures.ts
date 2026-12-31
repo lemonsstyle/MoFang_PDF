@@ -7,8 +7,8 @@ const ROOT = resolve(import.meta.dirname, "..");
 const OUT = resolve(ROOT, "tests/fixtures");
 mkdirSync(OUT, { recursive: true });
 
-const sansBytes = new Uint8Array(readFileSync(resolve(ROOT, "public/fonts/NotoSansSC-Regular.otf")));
-const sansBoldBytes = new Uint8Array(readFileSync(resolve(ROOT, "public/fonts/NotoSansSC-Bold.otf")));
+const sansBytes = new Uint8Array(readFileSync(resolve(ROOT, "public/fonts/NotoSansSC-Regular.ttf")));
+const sansBoldBytes = new Uint8Array(readFileSync(resolve(ROOT, "public/fonts/NotoSansSC-Bold.ttf")));
 
 function write(name: string, bytes: Uint8Array) {
   writeFileSync(resolve(OUT, name), bytes);
@@ -280,6 +280,16 @@ async function textEditPdf() {
   write("text-edit.pdf", await doc.save());
 }
 
+async function colorFieldsPdf() {
+  const doc = await PDFDocument.create();
+  const font = await doc.embedFont(StandardFonts.Helvetica);
+  const page = doc.addPage([420, 320]);
+  const size = 18;
+  page.drawText("Field A", { x: 56, y: 180, size, font, color: rgb(0.9, 0.05, 0.05) });
+  page.drawText("Field B", { x: 56 + font.widthOfTextAtSize("Field A", size) + 1, y: 180, size, font, color: rgb(0.05, 0.15, 0.85) });
+  write("color-fields.pdf", await doc.save());
+}
+
 async function miscPdfs() {
   // rotated.pdf
   {
@@ -312,5 +322,6 @@ await reportZh();
 await formPdf();
 await imagePdfs();
 await textEditPdf();
+await colorFieldsPdf();
 await miscPdfs();
 console.log("fixtures done");

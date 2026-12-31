@@ -6,6 +6,8 @@ export const FIXTURES = path.resolve(process.cwd(), "tests/fixtures");
 export const ARTIFACTS = path.resolve(process.cwd(), "tests/artifacts");
 mkdirSync(ARTIFACTS, { recursive: true });
 
+const autoDownloads = new WeakMap<Page, { filePath: string; suggestedName: string }>();
+
 export function fixture(name: string): string {
   return path.join(FIXTURES, name);
 }
@@ -34,6 +36,13 @@ export async function downloadFirstJob(
   page: Page,
   kind: "single" | "zip" = "single",
 ): Promise<{ filePath: string; suggestedName: string }> {
+  if (kind === "single") {
+    const existing = autoDownloads.get(page);
+    if (existing) {
+      autoDownloads.delete(page);
+      return existing;
+    }
+  }
   const article = page.locator("article").first();
   const button =
     kind === "zip"
@@ -44,6 +53,27 @@ export async function downloadFirstJob(
   const filePath = path.join(ARTIFACTS, `download-${Date.now()}-${suggestedName}`);
   await download.saveAs(filePath);
   return { filePath, suggestedName };
+}
+
+export async function exportTextEdit(page: Page, fileName?: string): Promise<void> {
+  const downloadPromise = page.waitForEvent("download", { timeout: 120_000 });
+  if (fileName !== undefined) {
+    await page.getByRole("button", { name: "重命名", exact: true }).click();
+    const dialog = page.getByRole("dialog", { name: "重命名并保存 PDF" });
+    await dialog.waitFor({ state: "visible" });
+    await dialog.locator("input").fill(fileName);
+    await dialog.getByRole("button", { name: "保存 PDF", exact: true }).click();
+  } else {
+    await page.getByRole("button", { name: "保存 PDF", exact: true }).click();
+  }
+  const download = await downloadPromise;
+  const suggestedName = download.suggestedFilename();
+  const filePath = path.join(ARTIFACTS, `download-${Date.now()}-${suggestedName}`);
+  await download.saveAs(filePath);
+  autoDownloads.set(page, { filePath, suggestedName });
+  if (fileName === undefined) {
+    await expect(page.getByRole("dialog", { name: "重命名并保存 PDF" })).toHaveCount(0);
+  }
 }
 
 export function pngSize(bytes: Uint8Array): { width: number; height: number } {

@@ -82,3 +82,12 @@ export function formatRatio(before: number, after: number): string {
   if (Math.abs(delta) < 0.05) return "0%";
   return `${delta > 0 ? "−" : "+"}${Math.abs(delta).toFixed(1)}%`;
 }
+
+export function formatUnicodeChars(chars: Iterable<string>): string {
+  return [...new Set(chars)].map((ch) => {
+    const cp = ch.codePointAt(0);
+    const code = cp === undefined ? "U+?" : `U+${cp.toString(16).toUpperCase().padStart(4, "0")}`;
+    const printable = /[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/u.test(ch) ? "不可见字符" : ch;
+    return `${printable}（${code}）`;
+  }).join("、");
+}

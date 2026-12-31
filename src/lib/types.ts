@@ -158,6 +158,13 @@ export interface EmbeddedFontData {
   baseFont: string;
 }
 
+export interface TextRunStyleInfo extends TextStyleInfo {
+  id: string;
+  text: string;
+  bounds: TextBounds;
+  baseline: { x: number; y: number };
+}
+
 export interface TextStyleInfo {
   baseFont: string;
   flags: number;
@@ -174,4 +181,8 @@ export interface TextStyleInfo {
   angle?: number;
   /** IDs of the stream text runs that make up this segment. */
   runIds?: string[];
+  /** True when the matched text uses invisible text rendering mode (e.g. Tr 3 OCR text layer). */
+  invisible?: boolean;
+  monospace?: boolean;
+  italicAngle?: number;
 }

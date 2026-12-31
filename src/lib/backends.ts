@@ -46,9 +46,10 @@ export interface PdfiumRenderResult {
 export class PdfiumSession {
   private docId: string | null = null;
   private opening: Promise<PdfiumOpenResult> | null = null;
+  private closeRequested = false;
   info: PdfiumOpenResult | null = null;
 
-  constructor(private readonly bytes: Uint8Array, private readonly password?: string) {}
+  constructor(private readonly bytes: Uint8Array, private readonly password?: string, private readonly lazySizes = false) {}
 
   async open(signal?: AbortSignal): Promise<PdfiumOpenResult> {
     if (this.info) return this.info;
@@ -57,7 +58,7 @@ export class PdfiumSession {
       this.opening = pdfiumClient
         .call<PdfiumOpenResult>(
           "open",
-          { bytes: copy.buffer, password: this.password },
+          { bytes: copy.buffer, password: this.password, lazySizes: this.lazySizes },
           { signal },
         )
         .then((result) => {
@@ -101,16 +102,22 @@ export class PdfiumSession {
   }
 
   async close(): Promise<void> {
+    if (this.closeRequested) return;
+    this.closeRequested = true;
     const docId = this.docId;
+    const opening = this.opening;
     this.docId = null;
     this.info = null;
     this.opening = null;
-    if (docId) {
-      try {
+    try {
+      if (docId) {
         await pdfiumClient.call("close", { docId });
-      } catch {
-        // ignore
+      } else if (opening) {
+        const opened = await opening;
+        await pdfiumClient.call("close", { docId: opened.docId }).catch(() => {});
       }
+    } catch {
+      // ignore
     }
   }
 }

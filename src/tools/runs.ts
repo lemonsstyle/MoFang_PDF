@@ -923,16 +923,12 @@ async function runEditText({ files, config, ctx }: ToolRunInput): Promise<ToolRu
     imageCount: number;
   }>(
     "textEdit.apply",
-    { bytes, edits, images, fontKeys, originalFonts: c.originalFonts || {} },
+    { bytes, edits, images, fontKeys, originalFonts: c.originalFonts || {}, userFonts: c.userFonts || {} },
     { signal: ctx.signal, onProgress: (p, s) => ctx.progress(0.12 + 0.84 * p, s || "写入修改"), transfer: true },
   );
   const name = applyNameTemplate(c.outName || "{name}-已编辑", file.name, { ext: "pdf" });
-  const insertCount = result.results.filter((r) => r.mode === "insert").length;
-  const objectCount = result.results.filter((r) => r.mode === "object").length;
-  const coverCount = result.results.filter((r) => r.mode === "cover" && !edits[r.index]?.forceCover).length;
   const failedCount = result.results.filter((r) => r.mode === "failed").length;
   const totalCount = edits.length + result.imageCount;
-  const scanCount = edits.filter((edit) => edit.forceCover).length;
   const notes: JobReport["notes"] = [];
   for (const r of result.results) {
     if (r.mode === "cover" && r.message && !edits[r.index]?.forceCover) {
@@ -941,42 +937,15 @@ async function runEditText({ files, config, ctx }: ToolRunInput): Promise<ToolRu
     if (r.mode === "failed") {
       notes.push({ kind: "error", text: `第 ${r.page + 1} 页第 ${r.index + 1} 项修改失败：${r.message || "未知错误"}` });
     }
-  }
-  const mixedCount = result.results.filter((r) => r.fontSource === "mixed").length;
-  if (notes.length === 0) {
-    notes.push({
-      kind: "success",
-      text: scanCount > 0
-        ? "扫描页已在原 PDF 上完成背景覆盖与文字重写，未修改的扫描内容保持不变。"
-        : result.imageCount > 0
-          ? "文字与图片已写入，插入内容未移除或遮盖下方原内容。"
-          : "已在原位置原位改写文字对象：保留原字体、字号、颜色、基线与周边矢量背景，未叠加白块。",
-    });
-    if (mixedCount > 0) {
-      notes.push({
-        kind: "info",
-        text: `${mixedCount} 处修改包含原字体子集之外的新字符：其余字符仍为原字体，仅对缺字的词/字用相近字体补全。`,
-      });
+    if (r.uncoveredChars && r.uncoveredChars.length > 0) {
+      notes.push({ kind: "warn", text: `第 ${r.page + 1} 页「${(edits[r.index]?.newText || "").slice(0, 20)}」有 ${r.uncoveredChars.length} 个字符因所有可用字体均缺少字形未写入：${r.uncoveredChars.join(" ")}` });
     }
   }
   return {
     outputs: [outputFromBytes(name, result.bytes, MIME.pdf)],
     report: {
-      summary: scanCount > 0
-        ? `已在原 PDF 上重写 ${scanCount} 行扫描文字${failedCount ? `，${failedCount} 项失败` : ""}`
-        : result.imageCount > 0
-          ? `已应用 ${totalCount} 项修改（${objectCount} 项对象级重写，${insertCount} 项新增文字，${result.imageCount} 项图片，${coverCount} 项背景覆盖${failedCount ? `，${failedCount} 项失败` : ""}）`
-          : `已应用 ${edits.length} 项文字修改（${objectCount} 项对象级重写，${insertCount} 项新增文字，${coverCount} 项背景覆盖${failedCount ? `，${failedCount} 项失败` : ""}）`,
-      stats: [
-        { label: "修改项", value: `${totalCount} 项` },
-        { label: "对象级重写", value: `${objectCount} 项` },
-        ...(scanCount > 0 ? [{ label: "扫描文字重写", value: `${scanCount} 项` }] : []),
-        ...(result.imageCount > 0 ? [{ label: "插入图片", value: `${result.imageCount} 项` }] : []),
-        { label: "新增文字", value: `${insertCount} 项` },
-        { label: "覆盖回退", value: `${coverCount} 项` },
-        { label: "移除原子算子", value: `${result.removedOps} 个` },
-        { label: "输出大小", value: formatBytes(result.bytes.byteLength) },
-      ],
+      summary: `已完成 ${totalCount} 项修改${failedCount ? `，${failedCount} 项失败` : ""}`,
+      stats: [],
       notes,
       data: { results: result.results },
     },

@@ -8,6 +8,8 @@ import {
   StandardFonts,
   decodePDFRawStream,
 } from "pdf-lib";
+import fontkit from "@pdf-lib/fontkit";
+import type { EmbeddedFontData } from "../lib/types";
 
 export interface FontCodec {
   fontDict: PDFDict;
@@ -20,6 +22,11 @@ export interface FontCodec {
   bold: boolean;
   italic: boolean;
   serif: boolean;
+  monospace: boolean;
+  stemV: number;
+  capHeight: number;
+  hasEmbeddedFont: boolean;
+  embeddedFont?: EmbeddedFontData & { id: string };
   standardFont?: StandardFonts;
   /** Default number of bytes per character code (1 for simple, 2 for Identity-H). */
   codeLength: number;
@@ -155,15 +162,17 @@ function glyphNameToSingleChar(name: string): string | undefined {
   return t && Array.from(t).length === 1 ? t : undefined;
 }
 
-function parseToUnicode(streamObj: any): { codeToUnicode: Map<number, string>; maxBytes: number } {
+function parseToUnicode(streamObj: any): { codeToUnicode: Map<number, string>; maxBytes: number; rawText: string } {
   const codeToUnicode = new Map<number, string>();
   let maxBytes = 1;
-  if (!streamObj || !streamObj.dict) return { codeToUnicode, maxBytes };
+  let rawText = "";
+  if (!streamObj || !streamObj.dict) return { codeToUnicode, maxBytes, rawText };
   let text: string;
   try {
     text = latin1(decodePDFRawStream(streamObj).decode());
+    rawText = text;
   } catch {
-    return { codeToUnicode, maxBytes };
+    return { codeToUnicode, maxBytes, rawText };
   }
   const tokens = cmapTokens(text);
   for (let i = 0; i < tokens.length; i++) {
@@ -211,7 +220,7 @@ function parseToUnicode(streamObj: any): { codeToUnicode: Map<number, string>; m
       }
     }
   }
-  return { codeToUnicode, maxBytes };
+  return { codeToUnicode, maxBytes, rawText };
 }
 
 type CMapToken =
@@ -321,64 +330,53 @@ function latin1(bytes: Uint8Array): string {
 }
 
 interface ParsedEncoding {
+  /** Full code -> text table for decoding stream bytes. */
   codeToText: Map<number, string>;
-  textToCode: Map<string, number>;
+  /** Explicit Differences assignments (code -> text). */
+  diffToText: Map<number, string>;
+  /** Base encoding before Differences. */
+  baseToText: Map<number, string>;
+  baseName: string;
 }
 
-function parseSimpleEncoding(fontDict: PDFDict, baseFont: string): ParsedEncoding {
-  const codeToText: Map<number, string> = (() => {
-    const encObj = fontDict.lookup(PDFName.of("Encoding"));
-    const encName = fontDict.get(PDFName.of("Encoding"));
-    let base = "StandardEncoding";
-    if (encName instanceof PDFName) base = encName.asString().replace(/^\//, "");
-    else if (encObj instanceof PDFDict) {
-      const b = encObj.get(PDFName.of("BaseEncoding"));
-      if (b instanceof PDFName) base = b.asString().replace(/^\//, "");
-    }
-    const map = base === "WinAnsiEncoding"
-      ? winAnsiMap()
-      : base === "MacRomanEncoding"
-        ? macRomanMap()
-        : (() => {
-            const std = new Map<number, string>();
-            for (let i = 0x20; i <= 0x7e; i++) std.set(i, String.fromCharCode(i));
-            return std;
-          })();
-    const dict = encObj instanceof PDFDict ? encObj : undefined;
-    const diffs = dict?.lookupMaybe(PDFName.of("Differences"), PDFArray);
-    if (diffs) {
-      let code = 0;
-      for (let i = 0; i < diffs.size(); i++) {
-        const item = diffs.lookup(i);
-        if (item instanceof PDFNumber) code = item.asNumber();
-        else if (item instanceof PDFName) {
-          const txt = glyphNameToText(item.asString().replace(/^\//, ""));
-          if (txt && code >= 0 && code <= 255) map.set(code, txt);
-          code++;
-        }
-      }
-    }
-    return map;
-  })();
-
-  const textToCode = new Map<string, number>();
-  for (const [code, txt] of codeToText) {
-    if (!textToCode.has(txt)) textToCode.set(txt, code);
+function parseSimpleEncoding(fontDict: PDFDict, _baseFont: string): ParsedEncoding {
+  const encObj = fontDict.lookup(PDFName.of("Encoding"));
+  const encName = fontDict.get(PDFName.of("Encoding"));
+  let base = "StandardEncoding";
+  if (encName instanceof PDFName) base = encName.asString().replace(/^\//, "");
+  else if (encObj instanceof PDFDict) {
+    const b = encObj.get(PDFName.of("BaseEncoding"));
+    if (b instanceof PDFName) base = b.asString().replace(/^\//, "");
   }
-  const stdEmbedder = getStandardEmbedder(baseFont);
-  if (stdEmbedder && codeToText.size <= 128) {
-    for (let code = 0x20; code <= 0xff; code++) {
-      const ch = String.fromCharCode(code);
-      if (!textToCode.has(ch)) {
-        try {
-          stdEmbedder.widthOfTextAtSize(ch, 10);
-        } catch {
-          continue;
+  const baseToText = base === "WinAnsiEncoding"
+    ? winAnsiMap()
+    : base === "MacRomanEncoding"
+      ? macRomanMap()
+      : (() => {
+          const std = new Map<number, string>();
+          for (let i = 0x20; i <= 0x7e; i++) std.set(i, String.fromCharCode(i));
+          return std;
+        })();
+  const codeToText = new Map<number, string>(baseToText);
+  const diffToText = new Map<number, string>();
+  const dict = encObj instanceof PDFDict ? encObj : undefined;
+  const diffs = dict?.lookupMaybe(PDFName.of("Differences"), PDFArray);
+  if (diffs) {
+    let code = 0;
+    for (let i = 0; i < diffs.size(); i++) {
+      const item = diffs.lookup(i);
+      if (item instanceof PDFNumber) code = item.asNumber();
+      else if (item instanceof PDFName) {
+        const txt = glyphNameToText(item.asString().replace(/^\//, ""));
+        if (txt && code >= 0 && code <= 255) {
+          codeToText.set(code, txt);
+          diffToText.set(code, txt);
         }
+        code++;
       }
     }
   }
-  return { codeToText, textToCode };
+  return { codeToText, diffToText, baseToText, baseName: base };
 }
 
 function parseCidWidths(cidFont: PDFDict): { widths: Map<number, number>; dw: number } {
@@ -421,6 +419,105 @@ function readNumber(dict: PDFDict | undefined, key: string, fallback: number): n
 
 const codecCache = new WeakMap<PDFDict, FontCodec>();
 
+function utf16Hex(text: string): string {
+  let out = "";
+  for (let i = 0; i < text.length; i++) out += text.charCodeAt(i).toString(16).padStart(4, "0").toUpperCase();
+  return out;
+}
+
+function latin1Bytes(text: string): Uint8Array {
+  const out = new Uint8Array(text.length);
+  for (let i = 0; i < text.length; i++) out[i] = text.charCodeAt(i) & 0xff;
+  return out;
+}
+
+function numPdfArray(doc: PDFDocument, values: number[]): PDFArray {
+  const arr = PDFArray.withContext(doc.context);
+  for (const v of values) arr.push(PDFNumber.of(Math.round(v)));
+  return arr;
+}
+
+function buildCidWidthsArray(doc: PDFDocument, widths: Map<number, number>): PDFArray {
+  const keys = [...widths.keys()].sort((a, b) => a - b);
+  const out = PDFArray.withContext(doc.context);
+  let i = 0;
+  while (i < keys.length) {
+    const startCode = keys[i];
+    const firstW = widths.get(startCode)!;
+    let runEnd = startCode;
+    while (i + 1 < keys.length && keys[i + 1] === runEnd + 1 && widths.get(keys[i + 1]) === firstW) {
+      i++;
+      runEnd = keys[i];
+    }
+    if (runEnd - startCode + 1 >= 4) {
+      out.push(PDFNumber.of(startCode));
+      out.push(PDFNumber.of(runEnd));
+      out.push(PDFNumber.of(firstW));
+    } else {
+      const vals: number[] = [];
+      for (let c = startCode; c <= runEnd; c++) vals.push(widths.get(c) ?? firstW);
+      out.push(PDFNumber.of(startCode));
+      out.push(numPdfArray(doc, vals));
+    }
+    i++;
+  }
+  return out;
+}
+
+function extractEmbeddedProgram(fontDict: PDFDict, isType0: boolean, cidFont?: PDFDict): { bytes: Uint8Array; subtype: string } | null {
+  try {
+    const descHolder = isType0 ? cidFont : fontDict;
+    const fd = descHolder?.lookupMaybe(PDFName.of("FontDescriptor"), PDFDict);
+    if (!fd) return null;
+    for (const key of ["FontFile2", "FontFile3"]) {
+      const stream = fd.lookup(PDFName.of(key)) as any;
+      if (stream?.dict) {
+        const subtype = stream.dict.get(PDFName.of("Subtype"))?.toString()?.replace(/^\//, "") || "";
+        if (key === "FontFile2" || subtype === "OpenType") {
+          return { bytes: decodePDFRawStream(stream).decode(), subtype: key === "FontFile2" ? "TrueType" : subtype };
+        }
+      }
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+function describeEmbeddedProgram(
+  program: { bytes: Uint8Array; subtype: string } | null,
+  baseFont: string,
+): (EmbeddedFontData & { id: string }) | undefined {
+  if (!program || program.bytes.length < 12) return undefined;
+  let hash = 0x811c9dc5;
+  for (const byte of program.bytes) {
+    hash ^= byte;
+    hash = Math.imul(hash, 0x01000193);
+  }
+  const clean = baseFont.replace(/^[A-Z]{6}\+/, "") || "EmbeddedFont";
+  return { bytes: program.bytes, baseFont: clean, id: `${clean}-${(hash >>> 0).toString(16)}` };
+}
+
+function readCidToGidInverse(cidFont: PDFDict | undefined): Map<number, number> | null {
+  if (!cidFont) return null;
+  try {
+    const raw = cidFont.lookup(PDFName.of("CIDToGIDMap")) as any;
+    if (raw && raw.dict) {
+      const bytes = decodePDFRawStream(raw).decode();
+      const map = new Map<number, number>();
+      const n = Math.floor(bytes.length / 2);
+      for (let cid = 1; cid < n; cid++) {
+        const gid = (bytes[cid * 2] << 8) | bytes[cid * 2 + 1];
+        if (gid > 0 && !map.has(gid)) map.set(gid, cid);
+      }
+      return map;
+    }
+  } catch {
+    // treat as identity below
+  }
+  return null;
+}
+
 export function getFontCodec(doc: PDFDocument, fontDict: PDFDict): FontCodec {
   const cached = codecCache.get(fontDict);
   if (cached) return cached;
@@ -431,24 +528,33 @@ export function getFontCodec(doc: PDFDocument, fontDict: PDFDict): FontCodec {
   const cleanBaseFont = dictBaseFont.replace(/^[A-Z]{6}\+/, "").replace(/-[0-9]+$/, "");
   const baseFont = dictBaseFont.replace(/^[A-Z]{6}\+/, "");
   const standardFont = STANDARD_NAMES[baseFont] ?? STANDARD_NAMES[cleanBaseFont];
+  const isSubsetTag = /^[A-Z]{6}\+/.test(dictBaseFont);
 
   let ascent = 800;
   let descent = -250;
   let flags = 0;
   let italicAngle = 0;
+  let stemV = 80;
+  let capHeight = 700;
   let defaultWidth = 500;
   let missingWidth = 0;
-  let widths = new Map<number, number>();
+  const widths = new Map<number, number>();
   let standard: StandardFontEmbedder | null = null;
   let firstChar = 0;
 
   const tuObj = fontDict.lookup(PDFName.of("ToUnicode")) as any;
-  const { codeToUnicode, maxBytes } = parseToUnicode(tuObj);
+  const { codeToUnicode, maxBytes, rawText } = parseToUnicode(tuObj);
 
   let codeLength = isType0 ? 2 : 1;
-  let charToCode = new Map<string, number>();
+  const charToCode = new Map<string, number>();
+  const derivedCodeText = new Map<number, string>();
   let codeToTextFallback = new Map<number, string>();
+  for (const [code, uni] of codeToUnicode) {
+    if (uni && !charToCode.has(uni)) charToCode.set(uni, code);
+  }
 
+  let cidFont: PDFDict | undefined;
+  let cidSubtype = "";
   if (isType0) {
     codeLength = maxBytes > 1 ? maxBytes : 2;
     const encObj = fontDict.get(PDFName.of("Encoding"));
@@ -471,48 +577,32 @@ export function getFontCodec(doc: PDFDocument, fontDict: PDFDict): FontCodec {
       }
       if (codeLength === 1 && encObj instanceof PDFName && encObj.asString().startsWith("Identity-")) codeLength = 2;
     }
-    for (const [code, uni] of codeToUnicode) {
-      if (uni && !charToCode.has(uni)) charToCode.set(uni, code);
-    }
     const descendants = fontDict.lookupMaybe(PDFName.of("DescendantFonts"), PDFArray);
-    const cidFont = descendants?.lookupMaybe(0, PDFDict);
+    cidFont = descendants?.lookupMaybe(0, PDFDict);
+    cidSubtype = cidFont?.get(PDFName.of("Subtype"))?.toString() || "";
     const descriptor = cidFont?.lookupMaybe(PDFName.of("FontDescriptor"), PDFDict);
     ascent = readNumber(descriptor, "Ascent", ascent);
     descent = readNumber(descriptor, "Descent", descent);
     flags = readNumber(descriptor, "Flags", flags);
     italicAngle = readNumber(descriptor, "ItalicAngle", italicAngle);
+    stemV = readNumber(descriptor, "StemV", stemV);
+    capHeight = readNumber(descriptor, "CapHeight", 0) || Math.round(ascent * 0.88);
     if (cidFont) {
       const w = parseCidWidths(cidFont);
-      widths = w.widths;
+      for (const [k, v] of w.widths) widths.set(k, v);
       defaultWidth = w.dw;
     }
   } else {
     const parsed = parseSimpleEncoding(fontDict, baseFont);
     codeToTextFallback = parsed.codeToText;
-    const usedCodes = new Set<number>();
-    for (const [txt, code] of parsed.textToCode) {
-      charToCode.set(txt, code);
-      usedCodes.add(code);
-    }
-    for (const [code, uni] of codeToUnicode) {
-      if (uni && !charToCode.has(uni) && !usedCodes.has(code)) {
-        charToCode.set(uni, code);
-        usedCodes.add(code);
-      }
-    }
-    for (const [code, ch] of winAnsiMap()) {
-      if (!charToCode.has(ch) && !usedCodes.has(code)) {
-        charToCode.set(ch, code);
-        usedCodes.add(code);
-      }
-    }
-    codeLength = 1;
+    firstChar = readNumber(fontDict, "FirstChar", 0);
     const descriptor = fontDict.lookupMaybe(PDFName.of("FontDescriptor"), PDFDict);
     ascent = readNumber(descriptor, "Ascent", ascent);
     descent = readNumber(descriptor, "Descent", descent);
     flags = readNumber(descriptor, "Flags", flags);
     italicAngle = readNumber(descriptor, "ItalicAngle", italicAngle);
-    firstChar = readNumber(fontDict, "FirstChar", 0);
+    stemV = readNumber(descriptor, "StemV", stemV);
+    capHeight = readNumber(descriptor, "CapHeight", 0) || Math.round(ascent * 0.88);
     missingWidth = readNumber(descriptor, "MissingWidth", 0);
     defaultWidth = missingWidth || 500;
     const widthsArray = fontDict.lookupMaybe(PDFName.of("Widths"), PDFArray);
@@ -534,9 +624,154 @@ export function getFontCodec(doc: PDFDocument, fontDict: PDFDict): FontCodec {
         }
       }
     }
+
+    // Reverse lookup priority: ToUnicode (actively used codes) > Differences > unmodified base codes.
+    for (const [code, uni] of codeToUnicode) {
+      if (uni && !charToCode.has(uni)) charToCode.set(uni, code);
+    }
+    for (const [code, txt] of parsed.diffToText) {
+      if (txt && !charToCode.has(txt)) charToCode.set(txt, code);
+    }
+    const embeddedProgram = extractEmbeddedProgram(fontDict, false);
+    const embeddedSimple = !!embeddedProgram;
+    for (const [code, ch] of parsed.baseToText) {
+      if (charToCode.has(ch)) continue;
+      if (parsed.diffToText.has(code) || codeToUnicode.has(code)) continue;
+      if (embeddedSimple) {
+        // Embedded fonts map codes to subset glyphs; never guess bare WinAnsi codes on subset fonts.
+        if (isSubsetTag) continue;
+        if (!widths.has(code) && !standard) continue;
+      }
+      charToCode.set(ch, code);
+    }
   }
 
-  const maxKeyChars = Math.min(8, Math.max(1, ...Array.from(charToCode.keys()).map((k) => Array.from(k).length)));
+  const embeddedProgram = extractEmbeddedProgram(fontDict, true, cidFont);
+  const simpleEmbeddedProgram = isType0 ? null : extractEmbeddedProgram(fontDict, false);
+  const activeEmbeddedProgram = isType0 ? embeddedProgram : simpleEmbeddedProgram;
+  const hasEmbeddedFont = !!activeEmbeddedProgram;
+  const embeddedFont = describeEmbeddedProgram(activeEmbeddedProgram, baseFont);
+
+  // For Type0 TrueType fonts, augment with glyphs present in the embedded font's cmap via CIDToGIDMap.
+  const cmapWidths = new Map<number, number>();
+  if (isType0 && cidSubtype.includes("CIDFontType2") && embeddedProgram) {
+    try {
+      const fkFont: any = (fontkit as any).create(embeddedProgram.bytes);
+      const upem = fkFont.unitsPerEm || 1000;
+      const gidToCid = readCidToGidInverse(cidFont);
+      const cidToGid = cidFont?.lookup(PDFName.of("CIDToGIDMap"));
+      const identityCid = !gidToCid && (!cidToGid || cidToGid instanceof PDFName && cidToGid.asString() === "/Identity");
+      for (const cp of fkFont.characterSet as number[]) {
+        if (cp < 0 || cp > 0x10ffff) continue;
+        const ch = String.fromCodePoint(cp);
+        if (charToCode.has(ch)) continue;
+        const glyph = fkFont.glyphForCodePoint(cp);
+        const gid = glyph?.id ?? 0;
+        if (!gid || (ch.trim() && glyph.path?.commands?.length === 0)) continue;
+        const cid = gidToCid ? gidToCid.get(gid) : identityCid ? gid : undefined;
+        if (cid === undefined || cid <= 0 || cid > 0xffff) continue;
+        const w = Math.round(((glyph.advanceWidth || 0) * 1000) / upem);
+        cmapWidths.set(cid, w);
+        if (!widths.has(cid)) widths.set(cid, w);
+        charToCode.set(ch, cid);
+        if (!codeToUnicode.has(cid) && !derivedCodeText.has(cid)) derivedCodeText.set(cid, ch);
+      }
+    } catch {
+      // keep ToUnicode-only mapping
+    }
+  }
+
+  const maxKeyChars = Math.min(16, Math.max(1, ...Array.from(charToCode.keys()).map((k) => Array.from(k).length)));
+
+  // Incremental CMap / width maintenance so newly written codes extract and space identically.
+  let currentCMapText = rawText;
+  let cMapStreamDirty = false;
+  let widthsDirty = false;
+
+  const codeToBytes = (code: number): number[] => {
+    const out: number[] = [];
+    for (let b = codeLength - 1; b >= 0; b--) out.push((code >> (b * 8)) & 0xff);
+    return out;
+  };
+
+  const flushFontTables = () => {
+    if (cMapStreamDirty) {
+      let text = currentCMapText;
+      const endIdx = text.lastIndexOf("endcmap");
+      if (endIdx < 0) {
+        const header = `/CIDInit /ProcSet findresource begin
+12 dict begin
+begincmap
+/CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def
+/CMapName /Adobe-Identity-UCS def
+/CMapType 2 def
+1 begincodespacerange
+${codeLength <= 1 ? "<00> <FF>" : "<0000> <FFFF>"}
+endcodespacerange
+`;
+        text = header + text + "\nendcmap\nCMapName currentdict /CMap defineresource pop\nend\nend\n";
+      }
+      // Insert accumulated bfchar blocks before the final endcmap.
+      const allBlocks: string[] = [];
+      const codeWidth = Math.max(1, codeLength) * 2;
+      const finalEntries = [...codeToUnicode.entries()].sort((a, b) => a[0] - b[0]);
+      for (let i = 0; i < finalEntries.length; i += 100) {
+        const chunk = finalEntries.slice(i, i + 100);
+        const lines = chunk.map(([c, uni]) => {
+          const codeHex = Array.from(codeToBytes(c)).map((b) => b.toString(16).padStart(2, "0")).join("").toUpperCase().padStart(codeWidth, "0");
+          return `<${codeHex}> <${utf16Hex(uni)}>`;
+        });
+        allBlocks.push(`${lines.length} beginbfchar\n${lines.join("\n")}\nendbfchar`);
+      }
+      // Strip original beginbfchar/beginbfrange bodies and rebuild one clean consolidated table.
+      const stripped = stripCMapBfSections(text);
+      const insertAt = stripped.lastIndexOf("endcmap");
+      const basePart = insertAt >= 0 ? stripped.slice(0, insertAt) : stripped;
+      const tailPart = insertAt >= 0 ? stripped.slice(insertAt) : "endcmap\nCMapName currentdict /CMap defineresource pop\nend\nend\n";
+      const merged = `${basePart}\n${allBlocks.join("\n")}\n${tailPart}`;
+      currentCMapText = merged;
+      cMapStreamDirty = false;
+      try {
+        const st = doc.context.flateStream(latin1Bytes(currentCMapText));
+        fontDict.set(PDFName.of("ToUnicode"), doc.context.register(st));
+      } catch {
+        // keep original stream if rebuild fails
+      }
+    }
+    if (widthsDirty) {
+      widthsDirty = false;
+      try {
+        if (isType0 && cidFont) {
+          cidFont.set(PDFName.of("W"), buildCidWidthsArray(doc, widths));
+        } else {
+          const first = Math.min(firstChar || 32, ...widths.keys());
+          const last = Math.max(0, ...widths.keys());
+          const arr = numPdfArray(doc, Array.from({ length: last - first + 1 }, (_, i) => widths.get(first + i) ?? defaultWidth));
+          fontDict.set(PDFName.of("FirstChar"), PDFNumber.of(first));
+          fontDict.set(PDFName.of("LastChar"), PDFNumber.of(last));
+          fontDict.set(PDFName.of("Widths"), arr);
+          firstChar = first;
+        }
+      } catch {
+        // ignore width update failures
+      }
+    }
+  };
+
+  const recordEncodedCode = (code: number, uni: string) => {
+    if (!uni) return;
+    if (codeToUnicode.get(code) !== uni) {
+      codeToUnicode.set(code, uni);
+      cMapStreamDirty = true;
+    }
+    if (!widths.has(code)) {
+      const w = cmapWidths.get(code) ?? defaultWidth;
+      if (w > 0) {
+        widths.set(code, w);
+        widthsDirty = true;
+      }
+    }
+  };
 
   const encode = (text: string): { bytes: Uint8Array; encodedCount: number; missing: string[] } => {
     const out: number[] = [];
@@ -547,7 +782,8 @@ export function getFontCodec(doc: PDFDocument, fontDict: PDFDict): FontCodec {
       let matchedKey: string | undefined;
       let matchedCode: number | undefined;
       const rest = text.slice(i);
-      for (let len = Math.min(maxKeyChars, Array.from(rest).length); len >= 1; len--) {
+      const restChars = Array.from(rest).length;
+      for (let len = Math.min(maxKeyChars, restChars); len >= 1; len--) {
         const candidate = Array.from(rest).slice(0, len).join("");
         if (charToCode.has(candidate)) {
           matchedKey = candidate;
@@ -556,11 +792,8 @@ export function getFontCodec(doc: PDFDocument, fontDict: PDFDict): FontCodec {
         }
       }
       if (matchedKey !== undefined && matchedCode !== undefined) {
-        if (isType0) {
-          for (let b = codeLength - 1; b >= 0; b--) out.push((matchedCode >> (b * 8)) & 0xff);
-        } else {
-          out.push(matchedCode & 0xff);
-        }
+        for (const b of codeToBytes(matchedCode)) out.push(b);
+        recordEncodedCode(matchedCode, matchedKey);
         encodedCount += Array.from(matchedKey).length;
         i += matchedKey.length;
       } else {
@@ -570,6 +803,7 @@ export function getFontCodec(doc: PDFDocument, fontDict: PDFDict): FontCodec {
         i += ch.length;
       }
     }
+    flushFontTables();
     return { bytes: new Uint8Array(out), encodedCount, missing };
   };
 
@@ -579,7 +813,7 @@ export function getFontCodec(doc: PDFDocument, fontDict: PDFDict): FontCodec {
       for (let i = 0; i + codeLength <= bytes.length; i += codeLength) {
         let code = 0;
         for (let b = 0; b < codeLength; b++) code = (code << 8) | bytes[i + b];
-        out += codeToUnicode.get(code) ?? "";
+        out += codeToUnicode.get(code) ?? derivedCodeText.get(code) ?? "";
       }
     } else {
       for (let i = 0; i < bytes.length; i++) {
@@ -598,8 +832,9 @@ export function getFontCodec(doc: PDFDocument, fontDict: PDFDict): FontCodec {
   };
 
   const lower = baseFont.toLowerCase();
-  const bold = /bold|black|heavy|semibold|demi|medium/i.test(lower) || (flags & (1 << 18)) !== 0;
+  const bold = /bold|black|heavy|demibold|semibold/i.test(lower) || stemV >= 118 || ((flags & (1 << 18)) !== 0 && stemV >= 100);
   const italic = /italic|oblique/.test(lower) || Math.abs(italicAngle) > 1 || (flags & (1 << 6)) !== 0;
+  const monospace = (flags & 1) !== 0 || /mono|courier|consol|menlo|typewriter/.test(lower);
   const sansHint = /sans|hei|yahei|gothic|helvetica|arial|calibri|pingfang|hiragino|verdana|tahoma|dengxian|等线/.test(lower);
   const serifHint = /serif|song|sun|ming|mincho|times|georgia|fangsong|kai|book|gungsuh|batang|宋|楷|仿宋/.test(lower);
   const serif = (flags & 2) !== 0 ? true : sansHint ? false : serifHint;
@@ -615,6 +850,11 @@ export function getFontCodec(doc: PDFDocument, fontDict: PDFDict): FontCodec {
     bold,
     italic,
     serif,
+    monospace,
+    stemV,
+    capHeight,
+    hasEmbeddedFont,
+    embeddedFont,
     standardFont,
     codeLength,
     decodeBytes,
@@ -625,4 +865,11 @@ export function getFontCodec(doc: PDFDocument, fontDict: PDFDict): FontCodec {
   };
   codecCache.set(fontDict, codec);
   return codec;
+}
+
+function stripCMapBfSections(text: string): string {
+  // Remove existing beginbfchar..endbfchar and beginbfrange..endbfrange blocks; we write a single consolidated table.
+  return text
+    .replace(/\d+\s*beginbfchar[\s\S]*?endbfchar/g, "")
+    .replace(/\d+\s*beginbfrange[\s\S]*?endbfrange/g, "");
 }

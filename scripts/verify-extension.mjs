@@ -106,7 +106,10 @@ async function main() {
     const privacyButton = page.getByRole("button", { name: "隐私与网络面板" });
     assert((await privacyButton.getAttribute("data-offline-ready")) === "true", "extension shows offline ready");
     await privacyButton.click();
-    assert((await page.locator("aside").last().innerText()).includes("资源随扩展内置"), "privacy panel shows built-in resources");
+    const privacyDialog = page.getByRole("dialog", { name: "本机处理" });
+    await privacyDialog.waitFor({ state: "visible" });
+    assert((await privacyDialog.innerText()).includes("文件只在本机处理，不会上传。"), "privacy popover explains local-only processing");
+    assert((await privacyDialog.getByTestId("uploaded-bytes").innerText()).trim() === "0 B", "privacy popover shows 0 B uploaded");
     await page.keyboard.press("Escape");
     // No web offline Service Worker (sw.js) registered inside extension mode.
     assert(!existsSync(path.join(EXT, "sw.js")), "no web sw.js in extension package");
@@ -173,10 +176,12 @@ async function main() {
     assert(editBox, "extension PDF page is visible");
     await page.mouse.click(editBox.x + editBox.width * 0.58, editBox.y + editBox.height * 0.78);
     await textarea.fill("Extension inserted 本地插入");
-    await page.getByRole("button", { name: /生成修改后的 PDF（2 项）/ }).click();
+    const editedDownload = page.waitForEvent("download", { timeout: 120_000 });
+    await page.getByRole("button", { name: "保存 PDF", exact: true }).click();
     const editArticle = await waitForJob(page);
-    assert((await editArticle.innerText()).includes("新增文字"), "extension reports inserted text");
-    const editedPdf = await downloadJob(page, "edited.pdf");
+    assert((await editArticle.innerText()).includes("已完成 2 项修改"), "extension reports concise edit summary");
+    const editedPdf = path.join(ARTIFACTS, `ext-${Date.now()}-edited.pdf`);
+    await (await editedDownload).saveAs(editedPdf);
     const pdfBytes = readFileSync(editedPdf);
     assert(pdfBytes.subarray(0, 5).toString() === "%PDF-", "edited output is a PDF");
     const pdfium = await PDFiumLibrary.init();

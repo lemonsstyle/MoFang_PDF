@@ -9,6 +9,7 @@ import {
 import { useLocation } from "react-router-dom";
 import {
   ArrowRight,
+  Bold,
   Check,
   ChevronDown,
   ChevronLeft,
@@ -25,27 +26,34 @@ import {
   Trash2,
   TriangleAlert,
   Type,
+  Upload,
   Undo2,
   X,
-  Zap,
+  Download,
   ZoomIn,
   ZoomOut,
 } from "lucide-react";
 import { ConfirmDialog } from "../components/ConfirmDialog";
 import { Dropzone } from "../components/Dropzone";
+import { FontPicker } from "../components/FontPicker";
 import { PageThumb, SessionPageImage, usePdfSession } from "../components/PdfPreview";
 import { ToolLayout } from "../components/ToolLayout";
 import { ColorField, Field, Segmented, Toggle, cn } from "../components/ui";
-import { convertCall, extractText, recognizeImages } from "../lib/backends";
+import { convertCall, extractText, recognizeImages, PdfiumSession } from "../lib/backends";
+import { matchScanFontTemplate } from "../lib/scanFontMatch";
+import { baseName, formatUnicodeChars } from "../lib/format";
+import { analyzeScanLinePatch, encodeScanPatchPng } from "../lib/scanPatch";
+import { matchLocalFont } from "../lib/localFonts";
 import { hexToRgb, rgbUnit, sampleSegmentColors, type RawBitmap } from "../lib/colorSample";
 import { isImageFile, isPdfFile } from "../lib/fileKinds";
 import { isAbortError } from "../lib/rpc";
-import type { EmbeddedFontData, PageTextData, StandardFontName, TextBounds, TextStyleInfo } from "../lib/types";
-import { buildLineSegments, type TextLineSegment } from "../engine/textLayout";
+import { downloadOutput } from "../lib/download";
+import type { EmbeddedFontData, PageTextData, StandardFontName, TextBounds, TextRunStyleInfo, TextStyleInfo } from "../lib/types";
+import { buildLineSegments, splitSegmentByRunStyles, type TextLineSegment } from "../engine/textLayout";
 import { ocrLinesToPageItems } from "../engine/ocrLayout";
-import type { ImageEditSpec, TextEditFontKey, TextEditSpec } from "../engine/textEdit";
+import type { ImageEditSpec, TextEditFontKey, TextEditSpec, TextStyleRange } from "../engine/textEdit";
 import { FONT_LABELS } from "../engine/fonts";
-import { submitTool } from "../store/jobs";
+import { submitTool, useJobsStore } from "../store/jobs";
 import { usePendingStore } from "../store/pending";
 import { useUiStore } from "../store/ui";
 import { toast } from "../store/toasts";
@@ -57,11 +65,18 @@ interface EditState {
   pageNumber: number;
   segmentIndex: number;
   bounds: TextBounds;
+  sourceBounds?: TextBounds;
+  offsetX?: number;
+  offsetY?: number;
   anchorX: number;
   baselineY: number;
   originalText: string;
   fontSize: number;
   newText: string;
+  styleRanges?: TextStyleRange[];
+  unboldFontKey?: TextEditFontKey;
+  unboldUseOriginalFont?: boolean;
+  unboldCustomFontId?: string;
   fontKey: TextEditFontKey;
   standardFont?: StandardFontName;
   embeddedFontId?: string;
@@ -74,6 +89,15 @@ interface EditState {
   customSize: string;
   colorHex: string;
   coverColorHex: string;
+  originalColorHex?: string;
+  originalBaseFont?: string;
+  originalBold?: boolean;
+  originalItalic?: boolean;
+  angle?: number;
+  origWidthPt?: number;
+  customFontId?: string;
+  missingFontId?: string;
+  coverImage?: { bounds: TextBounds; imageBytes: Uint8Array; imageMime: "image/png" | "image/jpeg" };
   autoShrink: boolean;
   wrap: boolean;
   align: "left" | "center" | "right";
@@ -131,7 +155,48 @@ async function readImageForPdf(file: File): Promise<Omit<ImageEditState, "id" | 
   }
 }
 
-const FONT_KEYS = Object.keys(FONT_LABELS) as TextEditFontKey[];
+const FONT_KEYS = (Object.keys(FONT_LABELS) as TextEditFontKey[]).filter((key) => !key.endsWith("bold"));
+
+function boldVariant(key: TextEditFontKey, bold: boolean, restore?: TextEditFontKey): TextEditFontKey {
+  if (!bold) {
+    if (restore) return restore;
+    if (key === "sans-bold") return "sans";
+    if (key === "serif-bold") return "serif";
+    return key;
+  }
+  if (key.startsWith("sans")) return "sans-bold";
+  if (key.startsWith("serif")) return "serif-bold";
+  return "serif-bold";
+}
+
+function applyRangeStyle(
+  ranges: TextStyleRange[] | undefined,
+  start: number,
+  end: number,
+  style: Omit<TextStyleRange, "start" | "end">,
+): TextStyleRange[] {
+  const old = ranges || [];
+  const output: TextStyleRange[] = [];
+  const boundaries = new Set<number>([start, end]);
+  for (const range of old) {
+    if (range.end <= start || range.start >= end) {
+      output.push(range);
+      continue;
+    }
+    if (range.start < start) output.push({ ...range, end: start });
+    if (range.end > end) output.push({ ...range, start: end });
+    if (range.start > start && range.start < end) boundaries.add(range.start);
+    if (range.end > start && range.end < end) boundaries.add(range.end);
+  }
+  const points = [...boundaries].sort((a, b) => a - b);
+  for (let i = 0; i + 1 < points.length; i++) {
+    const a = points[i];
+    const b = points[i + 1];
+    const inherited = old.find((range) => range.start <= a && range.end >= b);
+    output.push({ ...inherited, ...style, start: a, end: b });
+  }
+  return output.sort((a, b) => a.start - b.start);
+}
 
 function embeddedFontFamily(id: string): string {
   return `Mofang Embedded ${id}`;
@@ -142,6 +207,8 @@ function cssFontFamily(key: TextEditFontKey, standardFont?: StandardFontName, em
   if (standardFont?.startsWith("Times")) return '"Times New Roman", Times, serif';
   if (standardFont?.startsWith("Courier")) return '"Courier New", Courier, monospace';
   if (standardFont?.startsWith("Helvetica")) return 'Helvetica, Arial, sans-serif';
+  if (key === "kai") return '"Mofang Kai", "Kaiti SC", "KaiTi", "STKaiti", serif';
+  if (key === "fangsong") return '"Mofang Fangsong", "FangSong", "STFangsong", "仿宋", serif';
   return key.startsWith("serif")
     ? '"Mofang Serif", "Noto Serif CJK SC", "Songti SC", "SimSun", serif'
     : '"Mofang Sans", "PingFang SC", "Noto Sans CJK SC", "Microsoft YaHei", sans-serif';
@@ -167,10 +234,16 @@ function resolveFontGuess(
   seg: TextLineSegment,
   originalStyle: TextStyleInfo | null,
 ): { originalFontGuess: TextEditFontKey; originalFontLabel: string } {
-  const family = `${pageData.styles[seg.fontName]?.fontFamily || ""} ${seg.fontName}`.toLowerCase();
-  const isSansFamily = /sans|helvetica|arial|inter|roboto|pingfang|yahei|gothic/.test(family);
-  const fallbackSerif = !isSansFamily && /serif|times|song|ming|simsun|georgia|book|kai/.test(family);
-  const isSerif = originalStyle ? originalStyle.serif : fallbackSerif;
+  const family = `${originalStyle?.baseFont || ""} ${pageData.styles[seg.fontName]?.fontFamily || ""} ${seg.fontName}`.toLowerCase();
+  const isSansFamily = /sans|hei|heihei|yahei|gothic|helvetica|arial|inter|roboto|pingfang|等线/.test(family);
+  const isSerifFamily = !isSansFamily && /serif|song|ming|simsun|times|georgia|book|fangsong|kai|宋|楷|仿宋/.test(family);
+  if (/fangsong|仿宋/.test(family)) {
+    return { originalFontGuess: "fangsong", originalFontLabel: "仿宋" };
+  }
+  if (/kai|楷/.test(family)) {
+    return { originalFontGuess: "kai", originalFontLabel: "楷体" };
+  }
+  const isSerif = originalStyle ? originalStyle.serif || isSerifFamily : isSerifFamily;
   const isBold = originalStyle ? originalStyle.bold : seg.bold;
   const originalFontLabel = originalStyle
     ? describeOriginalFont(originalStyle)
@@ -194,12 +267,21 @@ function buildTextEditSpec(edit: EditState, page: PageTextData): TextEditSpec {
     forceCover: edit.forceCover,
     runIds: edit.runIds,
     bounds: edit.bounds,
+    sourceBounds: edit.sourceBounds,
+    offsetX: edit.offsetX,
+    offsetY: edit.offsetY,
     anchorX: edit.anchorX,
     baselineY: edit.baselineY,
     originalText: edit.originalText,
     newText: edit.newText,
+    styleRanges: edit.styleRanges,
     fontKey: edit.fontKey,
-    useOriginalFont: edit.useOriginalFont,
+    useOriginalFont: edit.useOriginalFont && !edit.customFontId,
+    customFontId: edit.customFontId,
+    missingFontId: edit.missingFontId,
+    angle: edit.angle,
+    targetWidth: edit.forceCover ? edit.origWidthPt : undefined,
+    coverImage: edit.coverImage,
     standardFont: edit.useOriginalFont ? edit.standardFont : undefined,
     embeddedFontId: edit.useOriginalFont ? edit.embeddedFontId : undefined,
     fontSize: edit.fontSize,
@@ -227,10 +309,47 @@ function measureTextWidth(text: string, fontCss: string): number {
   return measureCtx.measureText(text).width;
 }
 
+function useStablePreviewSession(bytes: Uint8Array | null) {
+  const [session, setSession] = useState<PdfiumSession | null>(null);
+  const activeRef = useRef<PdfiumSession | null>(null);
+
+  useEffect(() => {
+    if (!bytes) {
+      const prev = activeRef.current;
+      activeRef.current = null;
+      setSession(null);
+      if (prev) void prev.close();
+      return;
+    }
+    let cancelled = false;
+    const next = new PdfiumSession(bytes, undefined, true);
+    next.open().then(() => {
+      if (cancelled) {
+        void next.close();
+        return;
+      }
+      const old = activeRef.current;
+      activeRef.current = next;
+      setSession(next);
+      if (old && old !== next) void old.close();
+    }).catch(() => {});
+    return () => {
+      cancelled = true;
+      if (activeRef.current !== next) void next.close();
+    };
+  }, [bytes]);
+
+  useEffect(() => () => {
+    if (activeRef.current) void activeRef.current.close();
+  }, []);
+
+  return session;
+}
+
 export default function EditTextTool() {
   const tool = TOOL_BY_ID["edit-text"];
   return (
-    <ToolLayout tool={tool} wide>
+    <ToolLayout tool={tool} wide hideHeader>
       <EditTextStudio tool={tool} />
     </ToolLayout>
   );
@@ -244,12 +363,14 @@ function EditTextStudio({ tool }: { tool: ToolDef }) {
   const [loadingFile, setLoadingFile] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [textPages, setTextPages] = useState<PageTextData[] | null>(null);
+  const [refinedLinePages, setRefinedLinePages] = useState<TextLineSegment[][] | null>(null);
   const [textLoading, setTextLoading] = useState(false);
   const [textError, setTextError] = useState<string | null>(null);
   const [currentPage, setCurrentPage] = useState(0);
   const [edits, setEdits] = useState<EditState[]>([]);
   const [images, setImages] = useState<ImageEditState[]>([]);
   const [draft, setDraft] = useState<EditState | null>(null);
+  const [textSelection, setTextSelection] = useState<{ editId: string; start: number; end: number } | null>(null);
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
   const [interactionMode, setInteractionMode] = useState<InteractionMode>("replace");
   const [imageLoading, setImageLoading] = useState(false);
@@ -261,6 +382,8 @@ function EditTextStudio({ tool }: { tool: ToolDef }) {
   const [zoom, setZoom] = useState(1);
   const [viewerSize, setViewerSize] = useState({ width: 760, height: 560 });
   const [outName, setOutName] = useState("{name}-已编辑");
+  const [exportOpen, setExportOpen] = useState(false);
+  const [saving, setSaving] = useState(false);
   const [, setFontsTick] = useState(0);
 
   const viewerRef = useRef<HTMLDivElement>(null);
@@ -275,6 +398,9 @@ function EditTextStudio({ tool }: { tool: ToolDef }) {
     startX: number;
     startY: number;
     bounds: TextBounds;
+    sourceBounds: TextBounds;
+    offsetX: number;
+    offsetY: number;
     anchorX: number;
     baselineY: number;
   } | null>(null);
@@ -289,15 +415,21 @@ function EditTextStudio({ tool }: { tool: ToolDef }) {
   const stylePromiseRef = useRef<Promise<Map<string, TextStyleInfo>> | null>(null);
   const originalFontsRef = useRef<Record<string, EmbeddedFontData>>({});
   const originalFontFacesRef = useRef<FontFace[]>([]);
-  const { session, error: sessionError } = usePdfSession(bytes);
+  const { session, error: sessionError } = usePdfSession(bytes, true);
   const [previewBytes, setPreviewBytes] = useState<Uint8Array | null>(null);
   const [previewAppliedKey, setPreviewAppliedKey] = useState("");
+  const [previewError, setPreviewError] = useState<string | null>(null);
+  const [previewNotes, setPreviewNotes] = useState<string[]>([]);
+  const [userFonts, setUserFonts] = useState<Record<string, { bytes: Uint8Array; label: string }>>({});
+  const [fontBusy, setFontBusy] = useState(false);
+  const fontFileInputRef = useRef<HTMLInputElement>(null);
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
   const previewSeqRef = useRef(0);
-  const { session: previewPdfSession } = usePdfSession(previewBytes);
+  const previewPdfSession = useStablePreviewSession(previewBytes);
 
   const linesByPage = useMemo(
-    () => (textPages ? textPages.map((page) => buildLineSegments(page)) : []),
-    [textPages],
+    () => (textPages ? textPages.map((page, index) => refinedLinePages?.[index] ?? buildLineSegments(page)) : []),
+    [textPages, refinedLinePages],
   );
   const pageData = textPages?.[currentPage];
   const segments = linesByPage[currentPage] || [];
@@ -313,36 +445,100 @@ function EditTextStudio({ tool }: { tool: ToolDef }) {
   const replacePreviewSpecs = useMemo(() => {
     if (!textPages) return [];
     return edits
-      .filter((e) => e.mode === "replace" && (e.newText !== e.originalText || e.customSize.trim().length > 0 || e.wrap))
+      .filter((e) => e.mode === "replace" && (
+        e.newText !== e.originalText ||
+        e.customSize.trim().length > 0 ||
+        e.wrap ||
+        e.align !== "left" ||
+        !!e.customFontId ||
+        !!e.styleRanges?.length ||
+        Math.abs(e.offsetX ?? 0) > 0.01 ||
+        Math.abs(e.offsetY ?? 0) > 0.01 ||
+        (e.originalColorHex ? e.colorHex.toLowerCase() !== e.originalColorHex.toLowerCase() : false)
+      ))
       .sort((a, b) => a.pageNumber - b.pageNumber || a.segmentIndex - b.segmentIndex)
       .map((e) => buildTextEditSpec(e, textPages[e.pageNumber]));
   }, [edits, textPages]);
-  const previewKey = useMemo(() => JSON.stringify(replacePreviewSpecs), [replacePreviewSpecs]);
+  const userFontsKey = useMemo(() => Object.keys(userFonts).sort().join("|"), [userFonts]);
+  const previewKey = useMemo(() => JSON.stringify(replacePreviewSpecs) + "#" + userFontsKey, [replacePreviewSpecs, userFontsKey]);
   const previewReady = previewBytes !== null && previewAppliedKey === previewKey;
 
   useEffect(() => {
+    const seq = ++previewSeqRef.current;
     if (!bytes || replacePreviewSpecs.length === 0) {
-      previewSeqRef.current += 1;
       setPreviewBytes(null);
       setPreviewAppliedKey("");
+      setPreviewError(null);
+      setPreviewNotes([]);
       return;
     }
+    const usedFontIds = new Set<string>();
+    for (const spec of replacePreviewSpecs) {
+      if (spec.customFontId) usedFontIds.add(spec.customFontId);
+      if (spec.missingFontId) usedFontIds.add(spec.missingFontId);
+      for (const range of spec.styleRanges || []) {
+        if (range.customFontId) usedFontIds.add(range.customFontId);
+        if (range.missingFontId) usedFontIds.add(range.missingFontId);
+      }
+    }
+    const payloadUserFonts: Record<string, Uint8Array> = {};
+    const payloadOriginalFonts: Record<string, EmbeddedFontData> = {};
+    for (const spec of replacePreviewSpecs) {
+      if (spec.embeddedFontId) usedFontIds.add(spec.embeddedFontId);
+      for (const range of spec.styleRanges || []) {
+        if (range.embeddedFontId) usedFontIds.add(range.embeddedFontId);
+      }
+    }
+    for (const id of usedFontIds) {
+      const f = userFonts[id];
+      if (f) payloadUserFonts[id] = f.bytes;
+      const original = originalFontsRef.current[id];
+      if (original) payloadOriginalFonts[id] = original;
+    }
     const timer = window.setTimeout(() => {
-      const seq = ++previewSeqRef.current;
-      convertCall<{ bytes: Uint8Array }>("textEdit.apply", {
+      convertCall<{
+        bytes: Uint8Array;
+        results?: { mode: string; message?: string; uncoveredChars?: string[] }[];
+      }>("textEdit.apply", {
         bytes: bytes.slice(),
         edits: replacePreviewSpecs,
         images: [],
         fontKeys: [],
-        originalFonts: {},
+        originalFonts: payloadOriginalFonts,
+        userFonts: payloadUserFonts,
       }).then((res) => {
         if (seq !== previewSeqRef.current) return;
         setPreviewBytes(res.bytes);
         setPreviewAppliedKey(previewKey);
-      }).catch(() => {});
-    }, 300);
+        setPreviewError(null);
+        const notes: string[] = [];
+        for (const r of res.results || []) {
+          if (r.mode === "failed") notes.push(`有修改未能写入：${r.message || "失败"}`);
+          else if (r.uncoveredChars?.length) notes.push(`未写入 ${formatUnicodeChars(r.uncoveredChars)}：当前可用字体没有这些字形，可匹配本机字体或导入字体后重试`);
+        }
+        setPreviewNotes([...new Set(notes)]);
+      }).catch((err) => {
+        if (seq !== previewSeqRef.current) return;
+        const msg = err instanceof Error ? err.message : "预览生成失败";
+        setPreviewError(msg);
+      });
+    }, 220);
     return () => window.clearTimeout(timer);
-  }, [bytes, replacePreviewSpecs, previewKey]);
+  }, [bytes, replacePreviewSpecs, previewKey, userFonts]);
+
+  const selectedEditFocusKey = selectedEdit ? selectedEdit.id : null;
+  useEffect(() => {
+    if (!selectedEditFocusKey) return;
+    const el = textareaRef.current;
+    if (!el) return;
+    if (document.activeElement !== el) {
+      el.focus({ preventScroll: true });
+      const len = el.value.length;
+      el.setSelectionRange(len, len);
+    }
+    // Only refocus when switching to a different edit target.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedEditFocusKey]);
 
   useEffect(() => {
     rawCacheRef.current.clear();
@@ -355,6 +551,8 @@ function EditTextStudio({ tool }: { tool: ToolDef }) {
       document.fonts.load('700 16px "Mofang Sans"'),
       document.fonts.load('400 16px "Mofang Serif"'),
       document.fonts.load('700 16px "Mofang Serif"'),
+      document.fonts.load('400 16px "Mofang Kai"'),
+      document.fonts.load('400 16px "Mofang Fangsong"'),
     ])
       .then(() => document.fonts.ready)
       .then(() => {
@@ -404,6 +602,9 @@ function EditTextStudio({ tool }: { tool: ToolDef }) {
       insertCounterRef.current = 0;
       sampleRequestRef.current += 1;
       setOutName("{name}-已编辑");
+      setUserFonts({});
+      setPreviewError(null);
+      setPreviewNotes([]);
     } catch (err) {
       setError(err instanceof Error ? err.message : "无法读取文件");
     } finally {
@@ -424,12 +625,14 @@ function EditTextStudio({ tool }: { tool: ToolDef }) {
   useEffect(() => {
     if (!bytes) {
       setTextPages(null);
+      setRefinedLinePages(null);
       return;
     }
     let cancelled = false;
     setTextLoading(true);
     setTextError(null);
     setTextPages(null);
+    setRefinedLinePages(null);
     styleMapRef.current = null;
     stylePromiseRef.current = null;
     originalFontsRef.current = {};
@@ -459,21 +662,33 @@ function EditTextStudio({ tool }: { tool: ToolDef }) {
           const copy = bytes.slice();
           stylePromiseRef.current = convertCall<{
             styles: (TextStyleInfo | null)[];
+            runDetails?: TextRunStyleInfo[][];
             embeddedFonts?: Record<string, EmbeddedFontData>;
           }>(
             "textEdit.inspectStyles",
             { bytes: copy.buffer, targets },
           )
             .then((result) => {
-              originalFontsRef.current = {};
+              originalFontsRef.current = result.embeddedFonts || {};
               const map = new Map<string, TextStyleInfo>();
+              const refined: TextLineSegment[][] = [];
               let cursor = 0;
               lineGroups.forEach((segments, pageIndex) => {
-                segments.forEach((_, segIndex) => {
-                  const style = result.styles?.[cursor++] ?? null;
-                  if (style) map.set(`${pageIndex}:${segIndex}`, style);
-                });
+                const pageSegments: TextLineSegment[] = [];
+                for (const segment of segments) {
+                  const initialStyle = result.styles?.[cursor] ?? null;
+                  const details = result.runDetails?.[cursor] ?? [];
+                  cursor++;
+                  for (const part of splitSegmentByRunStyles(segment, details)) {
+                    const style = part.style ?? initialStyle;
+                    const segIndex = pageSegments.length;
+                    pageSegments.push(part.segment);
+                    if (style) map.set(`${pageIndex}:${segIndex}`, style);
+                  }
+                }
+                refined.push(pageSegments);
               });
+              if (!cancelled) setRefinedLinePages(refined);
               styleMapRef.current = map;
               return map;
             })
@@ -540,6 +755,7 @@ function EditTextStudio({ tool }: { tool: ToolDef }) {
     setSamplingKey(null);
     setSelectedKey(null);
     setDraft(null);
+    setTextSelection(null);
   };
 
   const handleSelectSegment = async (segIndex: number) => {
@@ -576,6 +792,83 @@ function EditTextStudio({ tool }: { tool: ToolDef }) {
       const lowContrast =
         Math.abs(textRgb.r - bgRgb.r) + Math.abs(textRgb.g - bgRgb.g) + Math.abs(textRgb.b - bgRgb.b) < 60;
       const { originalFontGuess, originalFontLabel } = resolveFontGuess(pageData, seg, originalStyle);
+      const forceCover = ocrPages.includes(currentPage) || !!originalStyle?.invisible;
+      let scanPatch: EditState["coverImage"] | undefined;
+      let scanSize = originalStyle?.fontSize && originalStyle.fontSize > 1 ? originalStyle.fontSize : seg.fontSize || 12;
+      let scanAnchorX = seg.x0;
+      let scanBaseline = seg.baseline;
+      let scanAngle: number | undefined = originalStyle?.angle || undefined;
+      let scanWidthPt: number | undefined;
+      let scanColorHex = originalStyle?.color ? rgbUnitHex(originalStyle.color) : colors.textHex;
+      let scanFontKey = originalFontGuess;
+      let scanFontLabel = "";
+      let scanCoverColor = colors.backgroundHex;
+      if (forceCover && raw) {
+        const analysis = analyzeScanLinePatch(
+          raw,
+          { width: pageData.width, height: pageData.height },
+          { x0: seg.x0, x1: seg.x1, yTop: seg.yTop, yBottom: seg.yBottom },
+          { text: seg.text, hintFontSize: seg.fontSize },
+        );
+        if (analysis.metrics.foundInk) {
+          try {
+            const pngBytes = await encodeScanPatchPng(analysis);
+            if (requestId !== sampleRequestRef.current) return;
+            scanPatch = { bounds: analysis.boundsViewport, imageBytes: pngBytes, imageMime: "image/png" };
+            scanSize = analysis.metrics.fontSize;
+            scanAnchorX = analysis.metrics.anchorX;
+            scanBaseline = analysis.metrics.baselineY;
+            scanAngle = analysis.metrics.angle || undefined;
+            scanWidthPt = analysis.metrics.inkWidthPt;
+            scanColorHex = analysis.metrics.colorHex;
+            scanCoverColor = analysis.metrics.backgroundHex;
+            const serifBase = originalFontGuess.startsWith("serif");
+            scanFontKey = serifBase
+              ? (analysis.metrics.bold ? "serif-bold" : "serif")
+              : (analysis.metrics.bold ? "sans-bold" : "sans");
+            try {
+              const tpl = await matchScanFontTemplate(
+                raw,
+                { width: pageData.width, height: pageData.height },
+                { x0: seg.x0, x1: seg.x1, yTop: seg.yTop, yBottom: seg.yBottom },
+                seg.text,
+              );
+              if (requestId !== sampleRequestRef.current) return;
+              if (tpl.fontKey) {
+                const fam = tpl.fontKey;
+                if (fam === "sans" || fam === "sans-bold") scanFontKey = analysis.metrics.bold ? "sans-bold" : "sans";
+                else if (fam === "serif" || fam === "serif-bold") scanFontKey = analysis.metrics.bold ? "serif-bold" : "serif";
+                else scanFontKey = fam;
+                scanFontLabel = FONT_LABELS[scanFontKey];
+              }
+            } catch {
+              // Keep measured heuristic font guess if template matching fails.
+            }
+          } catch {
+            // fall back to flat coverColor if PNG encoding unavailable
+          }
+        }
+      }
+      if (!forceCover && originalStyle && raw) {
+        try {
+          const tpl = await matchScanFontTemplate(
+            raw,
+            { width: pageData.width, height: pageData.height },
+            { x0: seg.x0, x1: seg.x1, yTop: seg.yTop, yBottom: seg.yBottom },
+            seg.text,
+          );
+          if (requestId !== sampleRequestRef.current) return;
+          if (tpl.fontKey) {
+            const fam = tpl.fontKey;
+            const wantBold = originalStyle.bold || seg.bold;
+            if (fam === "sans" || fam === "sans-bold") scanFontKey = wantBold ? "sans-bold" : "sans";
+            else if (fam === "serif" || fam === "serif-bold") scanFontKey = wantBold ? "serif-bold" : "serif";
+            else scanFontKey = fam;
+          }
+        } catch {
+          // Keep heuristic fontKey for missing-glyph fallback.
+        }
+      }
       const nextDraft: EditState = {
         id: key,
         mode: "replace",
@@ -585,20 +878,27 @@ function EditTextStudio({ tool }: { tool: ToolDef }) {
         anchorX: seg.x0,
         baselineY: seg.baseline,
         originalText: seg.text,
-        fontSize: originalStyle?.fontSize && originalStyle.fontSize > 1 ? originalStyle.fontSize : seg.fontSize || 12,
+        fontSize: scanSize,
         newText: seg.text,
-        fontKey: originalFontGuess,
+        fontKey: scanFontKey,
         standardFont: originalStyle?.standardFont,
         embeddedFontId: originalStyle?.embeddedFontId,
         runIds: originalStyle?.runIds,
-        useOriginalFont: !!originalStyle,
-        forceCover: ocrPages.includes(currentPage),
+        useOriginalFont: forceCover ? false : !!originalStyle,
+        forceCover,
         originalFontGuess,
-        originalFontLabel,
-        lowContrast,
+        originalFontLabel: forceCover ? (scanFontLabel ? `${scanFontLabel}（字形匹配）` : (scanFontKey.includes("serif") || scanFontKey === "fangsong" ? "宋体/仿宋（估算）" : "黑体（估算）")) : originalFontLabel,
+        lowContrast: forceCover ? false : lowContrast,
         customSize: "",
-        colorHex: originalStyle?.color ? rgbUnitHex(originalStyle.color) : colors.textHex,
-        coverColorHex: colors.backgroundHex,
+        colorHex: scanColorHex,
+        coverColorHex: scanCoverColor,
+        originalColorHex: scanColorHex,
+        originalBaseFont: originalStyle?.baseFont || "",
+        originalBold: !!originalStyle?.bold,
+        originalItalic: !!originalStyle?.italic,
+        angle: scanAngle,
+        origWidthPt: scanWidthPt,
+        coverImage: scanPatch,
         autoShrink: false,
         wrap: false,
         align: "left",
@@ -674,6 +974,10 @@ function EditTextStudio({ tool }: { tool: ToolDef }) {
         customSize: "",
         colorHex: colors.textHex,
         coverColorHex: colors.backgroundHex,
+        originalColorHex: colors.textHex,
+        originalBaseFont: originalStyle?.baseFont || "",
+        originalBold: !!originalStyle?.bold,
+        originalItalic: !!originalStyle?.italic,
         autoShrink: false,
         wrap: true,
         align: "left",
@@ -873,6 +1177,70 @@ function EditTextStudio({ tool }: { tool: ToolDef }) {
     setEdits((prev) => prev.map((e) => (e.id === selectedKey ? { ...e, ...patch } : e)));
   };
 
+  const applySelectedStyle = (patch: Partial<EditState>, rangeStyle: Omit<TextStyleRange, "start" | "end">) => {
+    if (!selectedEdit) return;
+    const selection = textSelection?.editId === selectedEdit.id ? textSelection : null;
+    if (selection && selection.end > selection.start) {
+      const prefix = selectedEdit.newText.slice(0, selection.start);
+      const selected = selectedEdit.newText.slice(selection.start, selection.end);
+      const start = Array.from(prefix).length;
+      const end = start + Array.from(selected).length;
+      if (end > start) {
+        patchSelected({ styleRanges: applyRangeStyle(selectedEdit.styleRanges, start, end, rangeStyle) });
+        return;
+      }
+    }
+    patchSelected({ ...patch, styleRanges: undefined });
+  };
+
+  const selectedStyleState = () => {
+    if (!selectedEdit) return null;
+    const selection = textSelection?.editId === selectedEdit.id ? textSelection : null;
+    let range: TextStyleRange | undefined;
+    if (selection && selection.end > selection.start) {
+      const start = Array.from(selectedEdit.newText.slice(0, selection.start)).length;
+      const end = start + Array.from(selectedEdit.newText.slice(selection.start, selection.end)).length;
+      range = selectedEdit.styleRanges?.find((item) => item.start <= start && item.end >= end);
+    }
+    const fontKey = range?.fontKey ?? selectedEdit.fontKey;
+    return {
+      bold: fontKey.endsWith("bold"),
+      fontKey,
+      useOriginalFont: range?.useOriginalFont ?? selectedEdit.useOriginalFont,
+      customFontId: range && "customFontId" in range ? range.customFontId : selectedEdit.customFontId,
+      unboldFontKey: range?.unboldFontKey ?? selectedEdit.unboldFontKey,
+      unboldUseOriginalFont: range?.unboldUseOriginalFont ?? selectedEdit.unboldUseOriginalFont,
+      unboldCustomFontId: range?.unboldCustomFontId ?? selectedEdit.unboldCustomFontId,
+    };
+  };
+
+  const toggleBold = () => {
+    const state = selectedStyleState();
+    if (!state) return;
+    const bold = !state.bold;
+    const fontKey = boldVariant(state.fontKey, bold, bold ? undefined : state.unboldFontKey);
+    const useOriginalFont = bold ? false : state.unboldUseOriginalFont ?? false;
+    const customFontId = bold ? undefined : state.unboldCustomFontId;
+    applySelectedStyle(
+      {
+        fontKey,
+        useOriginalFont,
+        customFontId,
+        unboldFontKey: bold ? state.fontKey : undefined,
+        unboldUseOriginalFont: bold ? state.useOriginalFont : undefined,
+        unboldCustomFontId: bold ? state.customFontId : undefined,
+      },
+      {
+        fontKey,
+        useOriginalFont,
+        customFontId,
+        unboldFontKey: bold ? state.fontKey : undefined,
+        unboldUseOriginalFont: bold ? state.useOriginalFont : undefined,
+        unboldCustomFontId: bold ? state.customFontId : undefined,
+      },
+    );
+  };
+
   const removeEdit = (id: string) => {
     setEdits((prev) => prev.filter((e) => e.id !== id));
     if (selectedKey === id) deselect();
@@ -899,7 +1267,7 @@ function EditTextStudio({ tool }: { tool: ToolDef }) {
   };
 
   const handleDragStart = (e: ReactPointerEvent<HTMLButtonElement>, edit: EditState) => {
-    if (edit.mode !== "insert" || e.button !== 0) return;
+    if (e.button !== 0) return;
     e.preventDefault();
     e.stopPropagation();
     e.currentTarget.setPointerCapture(e.pointerId);
@@ -908,6 +1276,9 @@ function EditTextStudio({ tool }: { tool: ToolDef }) {
       startX: e.clientX,
       startY: e.clientY,
       bounds: { ...edit.bounds },
+      sourceBounds: { ...(edit.sourceBounds ?? edit.bounds) },
+      offsetX: edit.offsetX ?? 0,
+      offsetY: edit.offsetY ?? 0,
       anchorX: edit.anchorX,
       baselineY: edit.baselineY,
     };
@@ -929,6 +1300,9 @@ function EditTextStudio({ tool }: { tool: ToolDef }) {
     patchEditById(drag.id, {
       anchorX,
       baselineY,
+      sourceBounds: drag.sourceBounds,
+      offsetX: drag.offsetX + (anchorX - drag.anchorX),
+      offsetY: drag.offsetY + (baselineY - drag.baselineY),
       bounds: {
         x0: anchorX,
         y0: baselineY - topOffset,
@@ -943,13 +1317,90 @@ function EditTextStudio({ tool }: { tool: ToolDef }) {
     dragRef.current = null;
   };
 
+  const handleMatchLocalFont = async () => {
+    if (!selectedEdit || fontBusy) return;
+    if (typeof window.queryLocalFonts !== "function") {
+      toast({ kind: "info", title: "当前浏览器不支持本机字体匹配", message: "请使用 Chrome / Edge，或点击旁边的「导入字体」选择 .ttf / .otf 字体文件。" });
+      return;
+    }
+    setFontBusy(true);
+    try {
+      const matched = await matchLocalFont({
+        baseFont: selectedEdit.originalBaseFont || "",
+        bold: selectedEdit.originalBold ?? selectedEdit.fontKey.endsWith("bold"),
+        italic: selectedEdit.originalItalic ?? false,
+      });
+      if (!matched) {
+        toast({
+          kind: "info",
+          title: "未找到同名本机字体",
+          message: `本机未安装与「${selectedEdit.originalBaseFont || selectedEdit.originalFontLabel}」匹配的字体重量版本。如果手里有字体文件，可点「导入字体」。`,
+        });
+        return;
+      }
+      setUserFonts((prev) => ({ ...prev, [matched.id]: { bytes: matched.bytes, label: matched.label } }));
+      if (selectedEdit.forceCover || selectedEdit.mode === "insert" || !selectedEdit.useOriginalFont) {
+        applySelectedStyle(
+          { customFontId: matched.id, useOriginalFont: false },
+          { customFontId: matched.id, useOriginalFont: false },
+        );
+        toast({ kind: "success", title: `已应用本机字体：${matched.label}` });
+      } else {
+        applySelectedStyle(
+          { missingFontId: matched.id, useOriginalFont: true },
+          { missingFontId: matched.id, useOriginalFont: true },
+        );
+        toast({
+          kind: "success",
+          title: `已匹配本机字体：${matched.label}`,
+          message: "原嵌入字体的字保持原样，原字体子集缺少的新字将用这款完整的本机同名字体补全。",
+        });
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      const denied = /notallowed|permission|denied/i.test(`${(err as DOMException)?.name} ${msg}`);
+      toast({
+        kind: "info",
+        title: denied ? "未授予本机字体访问权限" : "本机字体匹配失败",
+        message: denied ? "浏览器需要读取本机已安装字体才能匹配；你也可以改用「导入字体」手动选择字体文件。" : msg,
+      });
+    } finally {
+      setFontBusy(false);
+    }
+  };
+
+  const handleImportFontFile = async (file: File) => {
+    if (!selectedEdit) return;
+    try {
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      const tag = String.fromCharCode(bytes[0], bytes[1], bytes[2], bytes[3]);
+      if (tag === "ttcf") {
+        throw new Error("该文件是字体合集 .ttc，请导入单个 .ttf / .otf 字体文件");
+      }
+      const isTtfTag = bytes[0] === 0 && bytes[1] === 1 && bytes[2] === 0 && bytes[3] === 0;
+      if (tag !== "OTTO" && tag !== "true" && !isTtfTag) {
+        throw new Error("不是有效的 OpenType / TrueType 字体文件");
+      }
+      const id = `file:${file.name}:${file.size}:${Date.now()}`;
+      setUserFonts((prev) => ({ ...prev, [id]: { bytes, label: file.name } }));
+      applySelectedStyle(
+        { customFontId: id, useOriginalFont: false },
+        { customFontId: id, useOriginalFont: false },
+      );
+      toast({ kind: "success", title: `已导入字体：${file.name}`, message: "选中的文字范围将使用这款字体的字形与度量。" });
+    } catch (err) {
+      toast({ kind: "error", title: "无法导入字体", message: err instanceof Error ? err.message : "字体文件无效" });
+    }
+  };
+
   const handleExport = () => {
-    if (!originalFile || !textPages || actionableEditCount === 0) return;
+    if (!originalFile || !textPages || actionableEditCount === 0 || saving) return;
+    setSaving(true);
     const sorted = edits
       .filter((edit) => edit.mode !== "insert" || edit.newText.trim().length > 0)
       .sort((a, b) => a.pageNumber - b.pageNumber || a.segmentIndex - b.segmentIndex);
     const payload: TextEditSpec[] = sorted.map((edit) => buildTextEditSpec(edit, textPages[edit.pageNumber]));
-    submitTool({
+    const [jobId] = submitTool({
       toolId: tool.id,
       toolName: tool.name,
       files: [originalFile],
@@ -963,10 +1414,29 @@ function EditTextStudio({ tool }: { tool: ToolDef }) {
           name: image.name,
         })),
         originalFonts: originalFontsRef.current,
+        userFonts: Object.fromEntries(Object.entries(userFonts).map(([id, v]) => [id, v.bytes])),
         outName: outName.trim() || "{name}-已编辑",
       },
       run: tool.run,
     });
+    if (!jobId) {
+      setSaving(false);
+      return;
+    }
+    const finish = (jobs: ReturnType<typeof useJobsStore.getState>) => {
+      const job = jobs.jobs.find((item) => item.id === jobId);
+      if (!job) return;
+      if (job.status === "done") {
+        unsubscribe();
+        setSaving(false);
+        if (job.outputs[0]) downloadOutput(job.outputs[0]);
+      } else if (job.status === "error" || job.status === "cancelled") {
+        unsubscribe();
+        setSaving(false);
+      }
+    };
+    const unsubscribe = useJobsStore.subscribe(finish);
+    finish(useJobsStore.getState());
     useUiStore.getState().setJobsOpen(true);
   };
 
@@ -992,6 +1462,9 @@ function EditTextStudio({ tool }: { tool: ToolDef }) {
     stylePromiseRef.current = null;
     originalFontsRef.current = {};
     clearOriginalFontFaces();
+    setUserFonts({});
+    setPreviewError(null);
+    setPreviewNotes([]);
     setConfirmReset(false);
     setError(null);
     setTextError(null);
@@ -1050,7 +1523,7 @@ function EditTextStudio({ tool }: { tool: ToolDef }) {
   if (noTextLayer && interactionMode === "replace") {
     return (
       <div className="space-y-4">
-        <div className="panel p-6">
+        <div className="panel grid gap-5 p-6 md:grid-cols-[minmax(0,1fr)_240px]">
           <div className="flex items-start gap-3">
             <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-warn/30 bg-warnsoft text-warn">
               <Info className="h-4 w-4" />
@@ -1091,6 +1564,20 @@ function EditTextStudio({ tool }: { tool: ToolDef }) {
               </div>
             </div>
           </div>
+          {pageData ? (
+            <div data-edit-page className="mx-auto w-fit overflow-hidden rounded-lg border border-line bg-paper2 shadow-sm">
+              <SessionPageImage
+                session={session}
+                pageIndex={currentPage}
+                pageWidth={pageData.width}
+                pageHeight={pageData.height}
+                width={240}
+                format="jpeg"
+                quality={0.9}
+                alt={`${originalFile.name} 首页预览`}
+              />
+            </div>
+          ) : null}
         </div>
       </div>
     );
@@ -1224,6 +1711,10 @@ function EditTextStudio({ tool }: { tool: ToolDef }) {
         key={key}
         type="button"
         data-testid="committed-edit-hitbox"
+        onPointerDown={(e) => handleDragStart(e, edit)}
+        onPointerMove={handleDragMove}
+        onPointerUp={handleDragEnd}
+        onPointerCancel={handleDragEnd}
         onClick={(e) => {
           e.stopPropagation();
           if (suppressClickRef.current) {
@@ -1240,7 +1731,7 @@ function EditTextStudio({ tool }: { tool: ToolDef }) {
           setSelectedKey(key);
         }}
         className={cn(
-          "absolute block cursor-text bg-transparent text-left",
+          "absolute block cursor-move bg-transparent text-left",
           selected ? "z-20 shadow-[0_0_0_1.5px_var(--c-accent)]" : "z-10 hover:shadow-[0_0_0_1px_rgba(46,107,87,0.55)]",
         )}
         style={{
@@ -1330,10 +1821,10 @@ function EditTextStudio({ tool }: { tool: ToolDef }) {
   };
 
   return (
-    <div className="text-edit-studio flex min-h-0 flex-col gap-3 lg:h-full">
-      <div className="grid gap-4 lg:min-h-0 lg:flex-1 lg:grid-cols-[290px_minmax(0,1fr)_290px]">
+    <div className="text-edit-studio flex min-h-0 flex-1 flex-col lg:h-full">
+      <div className="grid gap-3 lg:min-h-0 lg:flex-1 lg:grid-cols-[332px_minmax(0,1fr)_210px]">
         {/* Editor panel */}
-        <div className="editor-panel panel order-2 min-h-0 overflow-y-auto p-4 lg:order-1">
+        <div className="editor-panel panel order-2 min-h-0 overflow-y-auto overflow-x-hidden p-3.5 lg:order-1">
             <div className="mb-3">
               <Segmented
                 block
@@ -1412,12 +1903,26 @@ function EditTextStudio({ tool }: { tool: ToolDef }) {
 
                 <Field label={selectedEdit.mode === "insert" ? "文字内容" : "替换为"}>
                   <textarea
+                    ref={textareaRef}
                     className="textarea !min-h-[52px] !text-[0.78rem]"
                     rows={2}
-                    autoFocus={selectedEdit.mode === "insert"}
+                    autoFocus
                     value={selectedEdit.newText}
-                    onChange={(e) => patchSelected({ newText: e.target.value })}
+                    onSelect={(e) => setTextSelection({
+                      editId: selectedEdit.id,
+                      start: e.currentTarget.selectionStart,
+                      end: e.currentTarget.selectionEnd,
+                    })}
+                    onChange={(e) => {
+                      setTextSelection(null);
+                      patchSelected({ newText: e.target.value, styleRanges: undefined });
+                    }}
                     onKeyDown={(e) => {
+                      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "b") {
+                        e.preventDefault();
+                        toggleBold();
+                        return;
+                      }
                       if (selectedEdit.mode !== "insert") return;
                       if (e.key === "Escape" || ((e.metaKey || e.ctrlKey) && e.key === "Enter")) {
                         e.preventDefault();
@@ -1428,30 +1933,118 @@ function EditTextStudio({ tool }: { tool: ToolDef }) {
                     placeholder={selectedEdit.mode === "insert" ? "输入要插入的文字" : "输入新文字，留空则删除"}
                   />
                 </Field>
+                <p className="-mt-1 text-[0.68rem] leading-relaxed text-muted">
+                  {textSelection?.editId === selectedEdit.id && textSelection.end > textSelection.start
+                    ? `已选中 ${Array.from(selectedEdit.newText.slice(textSelection.start, textSelection.end)).length} 个字符，字体、加粗和文字颜色只调整选区。`
+                    : "要只改部分文字，请先在输入框中选中字符；未选中时调整整段。"}
+                </p>
 
                 <Field label="字体" hint={`${selectedEdit.mode === "insert" ? "附近文字" : "原字体"}：${selectedEdit.originalFontLabel || FONT_LABELS[selectedEdit.originalFontGuess]}`}>
-                  <select
-                    className="select"
-                    value={selectedEdit.useOriginalFont && (selectedEdit.standardFont || selectedEdit.embeddedFontId || selectedEdit.runIds?.length) ? "original" : selectedEdit.fontKey}
-                    onChange={(e) => {
-                      if (e.target.value === "original") patchSelected({ useOriginalFont: true });
-                      else patchSelected({ fontKey: e.target.value as TextEditFontKey, useOriginalFont: false });
-                    }}
-                  >
-                    {selectedEdit.standardFont || selectedEdit.embeddedFontId || selectedEdit.runIds?.length ? (
-                      <option value="original">原字体 · {selectedEdit.originalFontLabel || selectedEdit.standardFont}</option>
-                    ) : null}
-                    {FONT_KEYS.map((key) => (
-                      <option key={key} value={key}>
-                        {FONT_LABELS[key]}
-                      </option>
-                    ))}
-                  </select>
+                  <div className="flex items-center gap-2">
+                    <FontPicker
+                      value={
+                        selectedEdit.customFontId
+                          ? `user:${selectedEdit.customFontId}`
+                          : selectedEdit.useOriginalFont && (selectedEdit.standardFont || selectedEdit.embeddedFontId || selectedEdit.runIds?.length)
+                            ? "original"
+                            : boldVariant(selectedEdit.fontKey, false, selectedEdit.unboldFontKey)
+                      }
+                      options={[
+                        ...((selectedEdit.standardFont || selectedEdit.embeddedFontId || selectedEdit.runIds?.length) && !selectedEdit.forceCover
+                          ? [{ value: "original", label: `原字体 · ${selectedEdit.originalFontLabel || selectedEdit.standardFont}`, fontFamily: cssFontFamily(selectedEdit.fontKey, selectedEdit.standardFont, selectedEdit.embeddedFontId) }]
+                          : []),
+                        ...FONT_KEYS.map((key) => ({
+                          value: key as string,
+                          label: FONT_LABELS[key],
+                          fontFamily: cssFontFamily(key),
+                          fontWeight: 400,
+                        })),
+                        ...Object.entries(userFonts).map(([id, f]) => ({ value: `user:${id}`, label: `本机/导入字体 · ${f.label}` })),
+                      ]}
+                      onChange={(v) => {
+                        if (v === "original") {
+                          applySelectedStyle(
+                            { useOriginalFont: true, customFontId: undefined },
+                            {
+                              useOriginalFont: true,
+                              customFontId: undefined,
+                              standardFont: selectedEdit.standardFont,
+                              embeddedFontId: selectedEdit.embeddedFontId,
+                              missingFontId: selectedEdit.missingFontId,
+                            },
+                          );
+                        } else if (v.startsWith("user:")) {
+                          const customFontId = v.slice(5);
+                          applySelectedStyle(
+                            { customFontId, useOriginalFont: false },
+                            { customFontId, useOriginalFont: false },
+                          );
+                        } else {
+                          const fontKey = v as TextEditFontKey;
+                          applySelectedStyle(
+                            { fontKey, useOriginalFont: false, customFontId: undefined },
+                            { fontKey, useOriginalFont: false, customFontId: undefined },
+                          );
+                        }
+                      }}
+                    />
+                    <button
+                      type="button"
+                      className={cn("btn btn-sm h-9 w-9 shrink-0 p-0", selectedStyleState()?.bold ? "btn-primary" : "btn-quiet")}
+                      onClick={toggleBold}
+                      aria-label="加粗"
+                      aria-pressed={selectedStyleState()?.bold ?? false}
+                      title="加粗（Ctrl/⌘+B）；有选区时只加粗选区"
+                    >
+                      <Bold className="h-4 w-4" />
+                    </button>
+                  </div>
+                  <div className="mt-2 flex gap-2">
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-quiet flex-1"
+                      onClick={() => void handleMatchLocalFont()}
+                      disabled={fontBusy}
+                      title="读取本机已安装字体，按原字体的 PostScript 名称与字重精确匹配完整字体"
+                    >
+                      {fontBusy ? <LoaderCircle className="h-3.5 w-3.5 animate-spin-slow" /> : <Sparkles className="h-3.5 w-3.5" />}
+                      {fontBusy ? "匹配中…" : "本机匹配原字体"}
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-quiet"
+                      onClick={() => fontFileInputRef.current?.click()}
+                      title="导入 .ttf 或 .otf 字体文件，让新文字使用同一款完整字体"
+                    >
+                      <Upload className="h-3.5 w-3.5" /> 导入字体
+                    </button>
+                    <input
+                      ref={fontFileInputRef}
+                      type="file"
+                      accept=".ttf,.otf"
+                      className="hidden"
+                      onChange={(e) => {
+                        const file = e.target.files?.[0];
+                        if (file) void handleImportFontFile(file);
+                        e.target.value = "";
+                      }}
+                    />
+                  </div>
+                  {selectedEdit.customFontId ? (
+                    <p className="mt-1.5 text-[0.68rem] leading-relaxed text-accent">
+                      新文字整段使用：{userFonts[selectedEdit.customFontId]?.label || "自定义字体"}
+                    </p>
+                  ) : selectedEdit.missingFontId ? (
+                    <div className="mt-1.5 flex items-center justify-between text-[0.68rem] text-accent">
+                      <span>缺字将用完整本机/导入字体补全</span>
+                      <button type="button" className="text-muted hover:text-ink" onClick={() => patchSelected({ missingFontId: undefined })}>取消</button>
+                    </div>
+                  ) : null}
                 </Field>
 
                 {selectedEdit.forceCover ? (
                   <div className="rounded-lg border border-accent/20 bg-accent/5 px-3 py-2 text-[0.7rem] leading-relaxed text-ink2">
-                    这是 OCR 识别行。导出时会覆盖扫描图上的旧文字并写入新内容，其他区域保持不变。
+                    这是扫描/OCR 文字行。已按原纸纹与墨迹颗粒生成背景修复底图，并按原墨迹基线、字宽和墨色写入新文字，其他区域保持不变。
                   </div>
                 ) : null}
 
@@ -1462,8 +2055,8 @@ function EditTextStudio({ tool }: { tool: ToolDef }) {
                   </div>
                 ) : null}
 
-                <div className="editor-options space-y-2.5 rounded-lg border border-line bg-paper2/60 p-2.5">
-                  <div className="grid grid-cols-2 gap-3">
+                <div className="editor-options space-y-2.5 border-t border-line pt-2.5">
+                  <div className="grid grid-cols-[104px_minmax(0,1fr)] items-end gap-2.5">
                     <Field label="字号覆盖">
                       <input
                         type="number"
@@ -1490,7 +2083,7 @@ function EditTextStudio({ tool }: { tool: ToolDef }) {
                     </Field>
                   </div>
 
-                  <div className="toggle-grid space-y-2">
+                  <div className="grid grid-cols-2 gap-2">
                     <Toggle
                       checked={selectedEdit.autoShrink}
                       onChange={(autoShrink) => patchSelected({ autoShrink })}
@@ -1504,13 +2097,16 @@ function EditTextStudio({ tool }: { tool: ToolDef }) {
                     />
                   </div>
 
-                  <div className={cn("color-grid gap-2", selectedEdit.mode === "replace" && "grid grid-cols-2")}>
+                  <div className={cn("color-grid gap-2", selectedEdit.mode === "replace" && !selectedEdit.coverImage && "grid grid-cols-2")}>
                     <ColorField
                       label="文字颜色"
                       value={selectedEdit.colorHex}
-                      onChange={(colorHex) => patchSelected({ colorHex })}
+                      onChange={(colorHex) => applySelectedStyle(
+                        { colorHex },
+                        { color: rgbUnit(colorHex, { r: 0.1, g: 0.1, b: 0.1 }) },
+                      )}
                     />
-                    {selectedEdit.mode === "replace" ? (
+                    {selectedEdit.mode === "replace" && !selectedEdit.coverImage ? (
                       <ColorField
                         label="遮盖色"
                         value={selectedEdit.coverColorHex}
@@ -1613,6 +2209,29 @@ function EditTextStudio({ tool }: { tool: ToolDef }) {
               <button type="button" className="btn btn-sm btn-ghost ml-1" onClick={requestReset}>
                 重新选择
               </button>
+              <button
+                type="button"
+                className="btn btn-primary btn-sm ml-1"
+                onClick={handleExport}
+                disabled={actionableEditCount === 0 || samplingKey !== null || imageLoading || ocrRunning || saving}
+                title={actionableEditCount === 0 ? "请先修改文字或插入内容" : "保存修改后的 PDF 并自动下载"}
+              >
+                <Download className="h-3.5 w-3.5" />
+                {saving ? "保存中…" : "保存 PDF"}
+              </button>
+              <button
+                type="button"
+                className="btn btn-sm btn-ghost"
+                onClick={() => {
+                  if (!originalFile) return;
+                  setOutName(`${baseName(originalFile.name)}-已编辑`);
+                  setExportOpen(true);
+                }}
+                disabled={actionableEditCount === 0 || saving}
+                title="修改输出文件名"
+              >
+                重命名
+              </button>
             </div>
           </div>
 
@@ -1637,13 +2256,12 @@ function EditTextStudio({ tool }: { tool: ToolDef }) {
                   style={{ width: displayWidth, height: pageHeightPx }}
                 >
                   <SessionPageImage
-                    session={previewReady && previewPdfSession ? previewPdfSession : session}
+                    session={(replacePreviewSpecs.length > 0 && previewPdfSession) ? previewPdfSession : session}
                     pageIndex={currentPage}
                     pageWidth={pageData.width}
                     pageHeight={pageData.height}
                     width={displayWidth}
-                    format="jpeg"
-                    quality={0.95}
+                    format="png"
                     sharp
                     className="!bg-panel"
                   />
@@ -1655,9 +2273,18 @@ function EditTextStudio({ tool }: { tool: ToolDef }) {
                       else deselect();
                     }}
                   >
-                    {replacePreviewSpecs.length > 0 && !previewReady ? (
+                    {replacePreviewSpecs.length > 0 && !previewReady && !previewError ? (
                       <div className="pointer-events-none absolute right-3 top-3 z-30 rounded bg-panel/90 px-2 py-0.5 text-[0.65rem] text-muted shadow">
-                        正在渲染原字体真实效果…
+                        正在更新真实字体预览…
+                      </div>
+                    ) : null}
+                    {previewError ? (
+                      <div className="absolute left-3 right-3 top-3 z-40 rounded-lg border border-danger/30 bg-panel/95 px-3 py-2 text-[0.72rem] text-danger shadow">
+                        预览生成失败：{previewError}（可继续编辑，导出结果请以任务报告为准）
+                      </div>
+                    ) : previewNotes.length > 0 ? (
+                      <div className="pointer-events-none absolute left-3 top-3 z-30 max-w-[72%] rounded-lg border border-warn/30 bg-panel/95 px-2.5 py-1.5 text-[0.68rem] leading-relaxed text-warn shadow">
+                        {previewNotes.join("；")}
                       </div>
                     ) : null}
                     {segments.map((seg, segIndex) => {
@@ -1669,7 +2296,7 @@ function EditTextStudio({ tool }: { tool: ToolDef }) {
                       const height = Math.max(8, (seg.yBottom - seg.yTop) * scaleX);
                       const selected = selectedKey === key;
                       const isSampling = samplingKey === key;
-                      if (edit && edit.mode === "replace" && previewReady) return renderCommittedHitbox(edit);
+                      if (edit && edit.mode === "replace") return renderCommittedHitbox(edit);
                       if (edit) return renderEditPreview(edit);
                       return (
                         <button
@@ -1742,7 +2369,7 @@ function EditTextStudio({ tool }: { tool: ToolDef }) {
 
 
         {/* Edit list */}
-        <div className="panel order-3 min-h-0 overflow-y-auto p-3.5 lg:order-3">
+        <div className="panel order-3 min-h-0 overflow-y-auto overflow-x-hidden p-2.5 lg:order-3">
           <div className="mb-2 flex items-center justify-between">
             <div className="text-[0.8rem] font-semibold text-ink">修改列表</div>
             <span className="font-mono text-[0.64rem] text-muted">{totalEditCount} 项</span>
@@ -1846,28 +2473,54 @@ function EditTextStudio({ tool }: { tool: ToolDef }) {
         </div>
       </div>
 
-      {/* Export bar */}
-      <div className="panel flex shrink-0 flex-wrap items-center gap-3 px-3 py-2">
-        <label className="flex min-w-[180px] flex-1 items-center gap-2">
-          <span className="shrink-0 text-[0.72rem] text-muted">输出文件名</span>
-          <input
-            className="input !py-1.5"
-            value={outName}
-            onChange={(e) => setOutName(e.target.value)}
-            placeholder="{name}-已编辑"
-          />
-        </label>
-        <button
-          type="button"
-          className="btn btn-primary"
-          onClick={handleExport}
-          disabled={actionableEditCount === 0 || samplingKey !== null || imageLoading || ocrRunning}
-          title={actionableEditCount === 0 ? "请先修改文字或插入内容" : "应用所有修改并导出"}
-        >
-          <Zap className="h-4 w-4" />
-          {actionableEditCount === 0 ? "先修改或插入内容" : `生成修改后的 PDF（${actionableEditCount} 项）`}
-        </button>
-      </div>
+      {exportOpen ? (
+        <div className="fixed inset-0 z-[75] flex items-center justify-center px-4">
+          <div className="absolute inset-0 bg-[var(--c-overlay)] backdrop-blur-sm animate-fade-in" onClick={() => setExportOpen(false)} />
+          <div
+            className="animate-scale-in relative w-full max-w-[360px] rounded-2xl border border-line bg-panel p-5 shadow-[0_30px_90px_-30px_rgba(0,0,0,0.65)]"
+            role="dialog"
+            aria-modal="true"
+            aria-label="重命名并保存 PDF"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="text-[0.98rem] font-semibold text-ink">重命名并保存</h2>
+              <button type="button" className="btn btn-icon btn-sm btn-ghost" onClick={() => setExportOpen(false)} aria-label="关闭导出窗口">
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <p className="mt-1 text-[0.74rem] text-muted">
+              共 {actionableEditCount} 项修改 · 文件在本机生成
+            </p>
+            <form
+              className="mt-4 space-y-4"
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (actionableEditCount === 0) return;
+                setExportOpen(false);
+                handleExport();
+              }}
+            >
+              <label className="block">
+                <span className="mb-1.5 block text-[0.76rem] text-muted">文件名</span>
+                <input
+                  className="input w-full"
+                  value={outName}
+                  autoFocus
+                  onFocus={(e) => e.currentTarget.select()}
+                  onChange={(e) => setOutName(e.target.value)}
+                  placeholder={`${originalFile ? baseName(originalFile.name) : "输出"}-已编辑`}
+                />
+              </label>
+              <div className="flex items-center justify-end gap-2">
+                <button type="button" className="btn btn-sm btn-quiet" onClick={() => setExportOpen(false)}>取消</button>
+                <button type="submit" className="btn btn-sm btn-primary" disabled={actionableEditCount === 0 || saving}>
+                  <Download className="h-3.5 w-3.5" /> 保存 PDF
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      ) : null}
 
       <ConfirmDialog
         open={confirmReset}

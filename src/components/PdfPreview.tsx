@@ -3,7 +3,7 @@ import { LoaderCircle } from "lucide-react";
 import { PdfiumSession, type PdfiumOpenResult } from "../lib/backends";
 import { cn } from "./ui";
 
-export function usePdfSession(bytes: Uint8Array | null) {
+export function usePdfSession(bytes: Uint8Array | null, lazySizes = false) {
   const [session, setSession] = useState<PdfiumSession | null>(null);
   const [info, setInfo] = useState<PdfiumOpenResult | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -17,7 +17,7 @@ export function usePdfSession(bytes: Uint8Array | null) {
       return;
     }
     let cancelled = false;
-    const next = new PdfiumSession(bytes);
+    const next = new PdfiumSession(bytes, undefined, lazySizes);
     setError(null);
     setInfo(null);
     setSession(null);
@@ -40,7 +40,7 @@ export function usePdfSession(bytes: Uint8Array | null) {
       if (activeRef.current === next) activeRef.current = null;
       void next.close();
     };
-  }, [bytes]);
+  }, [bytes, lazySizes]);
 
   return { session, info, error };
 }

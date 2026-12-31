@@ -11,6 +11,7 @@ export function Dropzone({
   title,
   hint,
   compact = false,
+  large = false,
   className,
   children,
   inputId,
@@ -21,6 +22,7 @@ export function Dropzone({
   title?: string;
   hint?: string;
   compact?: boolean;
+  large?: boolean;
   className?: string;
   children?: ReactNode;
   inputId?: string;
@@ -48,7 +50,7 @@ export function Dropzone({
     <div
       className={cn(
         "dropzone relative cursor-pointer select-none focus-visible:outline-none",
-        compact ? "px-4 py-3.5" : "px-5 py-6 sm:px-7",
+        large ? "flex flex-col px-6 py-8" : compact ? "px-4 py-3.5" : "px-5 py-6 sm:px-7",
         className,
       )}
       data-drag={drag}
@@ -99,7 +101,19 @@ export function Dropzone({
           e.target.value = "";
         }}
       />
-      {compact ? (
+      {large ? (
+        <div className="flex min-h-full flex-1 flex-col items-center justify-center text-center">
+          <span className="flex h-14 w-14 items-center justify-center rounded-2xl bg-accent-soft text-accent shadow-sm">
+            <UploadCloud className="h-7 w-7" />
+          </span>
+          <div className="mt-4 text-[1.12rem] font-semibold text-ink">
+            {title || (drag ? "松开鼠标，添加文件" : "拖入文件到这里")}
+          </div>
+          {hint ? <div className="mt-1.5 text-[0.84rem] text-muted">{hint}</div> : null}
+          <span className="btn btn-primary btn-lg pointer-events-none mt-5">选择文件</span>
+          {children ? <div className="mt-5">{children}</div> : null}
+        </div>
+      ) : compact ? (
         <div className="flex items-center gap-3">
           <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-accent-soft text-accent">
             <FileUp className="h-4 w-4" />

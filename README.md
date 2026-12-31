@@ -13,7 +13,7 @@
 - 完整源码：React 19 + TypeScript + Vite 8 + Tailwind CSS 4，纯静态 SPA。
 - 15 个工具（整理 3、转换 6、增强 4、编辑 2，见下表）。
 - 可直接部署的静态产物 `dist/`（含 Service Worker 预缓存清单与严格 CSP）。
-- 自动化验证：**39 个单元测试**（Vitest）+ **29 个 Playwright E2E 测试**（真实浏览器、真实下载、离线与网络审计）+ **浏览器插件版端到端验证**（加载解压扩展并跑通 4 条工具管线），全部通过。
+- 自动化验证：**78 个单元测试**（Vitest）+ **41 个 Playwright E2E 测试**（真实浏览器、真实下载、离线与网络审计）+ **浏览器插件版端到端验证**（加载解压扩展并跑通 4 条工具管线），全部通过。
 - 浏览器插件版：`extension/` 薄壳 + `pnpm run build:extension`，产出 `extension/dist/` 与可上传商店的 zip（零权限、安装即离线）。
 - 文档与截图：`README.md`、`extension/README.md`、`docs/screenshots/`。
 - 许可：项目代码以 MIT 许可发布（`LICENSE`）；第三方组件许可见 `THIRD_PARTY_NOTICES.md` 与本文第 11 节。
@@ -35,7 +35,7 @@
 | 增强 | 添加水印 | pdf-lib + 内嵌 CJK 字体子集 | 文字/图片、居中/平铺、透明度、角度、颜色、实时近似预览 |
 | 增强 | 添加页码 | pdf-lib | 六种位置、格式预设与占位符 `{n}` `{total}`、起始编号、跳过首页、旋转页适配 |
 | 增强 | 元数据 | pdf-lib | 读取/编辑标题作者等，清除全部 Info 与 XMP |
-| 编辑 | 编辑文本 | PDF.js 定位 + 自研内容流原位算子编辑 + PDF 字体编码器 + PDFium 真实预览 | 在原内容流位置替换字符串算子，复用原字体资源与原 `Tm/CTM/Tc/Tw/Tz/颜色`；局部字级切片不误删同行未选字符；按词/字簇做原字体与回退字体混排；Form XObject 隔离改写；插入文字与图片 |
+| 编辑 | 编辑文本 | PDF.js 定位 + 自研内容流最小差异改写 + PDF 字体编码器 + 纸纹修复底图 + PDFium 真实预览 | 按字符最小差异只改受影响 run 的字符串 token，未改 run 字节不动；ToUnicode + CIDToGIDMap 反向编码；本机字体匹配 / 导入字体补全缺字；扫描与隐藏 OCR 层纸纹修复；PDFium 实时渲染预览 |
 | 编辑 | 填写与签名 | pdf-lib AcroForm + Canvas 签名板 | 文本/复选/单选/下拉/列表；手写裁边与本地签名库；拖拽/缩放签名与文字；压平导出 |
 
 其他产品能力：全局任务队列（2 并发、进度/阶段/取消）、批量 ZIP（fflate）、IndexedDB 任务历史（刷新后仍可离线下载）、命令面板（⌘/Ctrl+K）、深浅主题、移动端适配、严格 CSP、Service Worker 离线预缓存、应用内实时网络监测面板。
@@ -73,8 +73,8 @@ pnpm run preview          # 预览已构建的 dist/：http://localhost:6006
 # 或
 pnpm run dev              # 开发模式：http://localhost:5173
 pnpm run build            # 类型检查 + Vite 构建 + 生成离线 Service Worker
-pnpm run test             # Vitest 单元测试（39 个）
-pnpm run e2e              # Playwright E2E（29 个，自动启动 scripts/serve.mjs）
+pnpm run test             # Vitest 单元测试（78 个）
+pnpm run e2e              # Playwright E2E（41 个，自动启动 scripts/serve.mjs）
 pnpm run build:extension  # 构建浏览器插件版（extension/dist + 商店 zip）
 pnpm run test:extension   # 用 Chromium 加载扩展并验证 4 条真实管线
 pnpm run fixtures         # 重新生成 PDF 夹具
@@ -98,7 +98,7 @@ python3 scripts/subset-fonts.py # 重新生成 CJK 字体子集（需要 fonts-n
 2. **浏览器级 CSP**：生产构建由 `vite.config.ts` 注入
    `default-src 'self'; connect-src 'self' blob: data:; worker-src 'self' blob:; script-src 'self' 'wasm-unsafe-eval'; object-src 'none' …`
    即使代码存在 bug 尝试向外部 POST，也会被浏览器直接拦截（E2E 中已实测）。
-3. **Service Worker 离线证明**：首次加载后 SW 会后台缓存 50 个静态资源（约 32.5 MB，含 PDFium WASM、PDF.js、Tesseract 内核与语言包、CJK 字体）。顶栏「本机处理」显示「离线可用」后：
+3. **Service Worker 离线证明**：首次加载后 SW 会后台缓存 54 个静态资源（约 72.1 MB，含 PDFium WASM、PDF.js、Tesseract 内核与语言包、CJK 字体）。顶栏「本机处理」显示「离线可用」后：
    - 开发者工具 Network → Offline，刷新页面；
    - 仍可执行 OCR、PDF 转图片、PDF 转 Word 等全部功能并下载结果；
    - E2E 已覆盖：**断网刷新后完成本地 OCR**、**断网导出 PNG 与 DOCX**。
@@ -146,16 +146,19 @@ pdfium.worker         convert.worker   text.worker            ocr.worker
 
 LumosPDF 依赖 PDFium 对象 API + HarfBuzz + 自研排版引擎；本项目在浏览器内做了一条属于 MIT 工具链的可落地实现：
 
-1. **定位**：`text.worker` 用 PDF.js 提取每个文本项的变换矩阵、宽度、字号、字体名与显式换行标记，保留有宽度的空白项并过滤同位置重复字形；主线程用 `buildLineSegments` 聚类基线、按间距切分文本行，叠在 PDFium 渲染的页面上。
+1. **定位**：`text.worker` 用 PDF.js 提取每个文本项的变换矩阵、宽度、字号、字体名与显式换行标记，保留有宽度的空白项并过滤同位置重复字形；主线程用 `buildLineSegments` 聚类基线、按间距切分文本行，叠在 PDFium 渲染的页面上；后台再按每个文字对象的真实字体、颜色和边界二次拆分相邻或轻微重叠的字段，并保留与主对象重叠的前置对象，避免编辑 B 时继承 A 的样式。
 2. **取色**：用户点选某行后，从 2× 渲染位图中采样：环带像素的众数作为背景色，原行框内高对比度像素均值作为文字颜色。
-3. **内容流原位改写（默认首选）**：`src/engine/pdfTextObjects.ts` 自研流索引器，完整跟踪 `q/Q`、`cm`、Form XObject `Do`（含 `/Matrix` 与资源继承）、`BT/ET`、`Tf/Tm/Td/TD/T*/TL/Tz/Tc/Tw/Ts` 以及非描边填充色（`rg/g/k/scn`），并跳过内联图片 `BI…ID…EI`。在原算子位置直接替换字符串字节：不删除原字体资源、不改基线/旋转/字距/颜色，也未改区域的矢量底纹与文字像素保持原样。
-4. **原字体编码与度量（`src/engine/fontCodec.ts`）**：Type0 `Identity-H` 用 `/ToUnicode` CMap 反向映射把 Unicode 编码回该字体自己的字符码（CID），支持 `bfchar`/`bfrange`（数组与区间形式）、`/W`/`/DW` 字宽；简单字体解析 `/Encoding`（WinAnsi/MacRoman/BaseEncoding + `/Differences` 字形名及 `uniXXXX`）与 `/Widths`，并用 `/ToUnicode` 与 WinAnsi 兜底未占用槽位。未改动的前缀/后缀直接保留原始字符串字节，局部选字不会误删同一算子里的其它文字。
-5. **子集缺字的诚实处理**：原嵌入子集只含文档已有字形的轮廓。能由原字体编码的字全部留在原字体；仅对缺字的**完整西文词或连续汉字簇**（绝不在一个词中途换字体）切换到相近字体，西文优先用标准 14 字体（零嵌入字节），中文用内置 Noto（保留完整子集不做二次子集化，避免 pdf-lib CFF 二次子集化导致字形轮廓丢失）。若所有可用字体都缺该字形，则跳过并在任务报告与 `uncoveredChars` 中如实列出，绝不静默写成错字或 `.notdef` 方框。
+3. **最小差异、逐 run 原位改写（默认首选）**：`src/engine/pdfTextObjects.ts` 自研流索引器，跟踪 `q/Q`、`cm`、Form XObject `Do`（含 `/Matrix` 与资源继承）、`BT/ET`、`Tf/Tm/Td/TD/T*/TL/Tz/Tc/Tw/Ts/Tr` 以及填充色，安全跳过内联图片 `BI…ID…EI`。`textEdit.ts` 对所选 run 的字符流与目标文字做最小差异对齐：完全未变的 run 不写入任何补丁；同一 run 合并为一次不重叠补丁；纯原字体单行修改只替换受影响 `Tj`/`TJ` 字符串 token 的字节（外部 `TJ` 字距微调、`Tm/Tc/Tw/Tz`、行矩阵 `tlm` 全部原样保留），西文局部选区自动吸附完整单词边界，避免留下半个单词残字母。替换变短时用 `TJ` 字距补偿锚定后续文字，避免整段向左移动；拖动改字、Form XObject 内文字及旧裁剪区内的修改会在页面顶层重写，避免局部坐标系重复变换和新增字被裁掉；追加内容前用 `q/Q` 隔离原内容流的全局图形状态，避免页面级 `cm` 或裁剪被新文字二次继承；位置取自原对象的真实基线、字号和方向，视口坐标使用包含 CropBox 平移项的正向矩阵变换，并且只有新文字成功生成后才移除原对象，字体嵌入或加载失败时完整保留原文。
+4. **原字体编码与度量（`src/engine/fontCodec.ts`）**：反查映射按可信优先级构建：`/ToUnicode`（文档中真实使用的字码）> `/Differences` 显式分配码 > 非子集字体的基础编码，绝不为嵌入子集字体编造未分配的 WinAnsi 幻影码位（修复数字编到无字形码导致改写成功却不显示的问题）。Type0 CIDFontType2 还用嵌入字体文件的 `cmap` + `CIDToGIDMap` 逆映射补全「字体轮廓里有、但 `ToUnicode` 只列了部分用字」的字符；写入新码位时同步把映射补入 `/ToUnicode` 并把准确字宽补入 `/W` 或 `/Widths`，保证 PDFium 画面渲染和文字提取同时正确。另跟踪 `Tr` 文本渲染模式（图形状态跨 `BT/ET` 持续）；当 Type0 字体缺少 `ToUnicode` 时，用嵌入字体 cmap 推导出的 CID→Unicode 映射补全解码，避免流索引解出空字符串导致字符对齐错位。纯改颜色也走同一写入路径，不再因文本未变而被跳过。
+5. **子集缺字回退与自研 TTF 子集器（`src/engine/ttfSubset.ts`）**：原嵌入子集只含文档已有字形的轮廓。能由原字体编码的字全部留在原字体；仅对缺字的**完整西文词或连续汉字簇**（绝不在一个词中途换字体）回退：优先用户匹配的同名本机字体与 PDF 中提取的原嵌入字体，其次西文标准 14 字体，最后按当前字体族、字重及其它内置字体的顺序查找可用字形。插入文字也会优先复用附近文字的原嵌入字体。fontkit 1.1.1 自带的 `TTFSubset` 编码器会损坏 CJK `glyf/loca` 表（pdf-lib `subset: true` 因此出现「提取文字正常、画面不出字」），因此项目自研了干净的 TrueType 子集器：直接原样复制 `glyf` 原始字节并递归重映射复合字形组件 GID，写 32 位长格式 `loca`、cmap format 4/12、附带 hinting 表并重算表校验和，再用 pdf-lib `subset: false` 嵌入这份仅含所需字形的几 KB TTF——既避免坏子集编码器，又做到输出 PDF 只增加几 KB、字形清晰、文本可精确提取。字体覆盖检查同时核对 Unicode cmap 与实际字形轮廓，映射存在但轮廓为空的字符也会回退，避免导出不可见文字或重复错字；康熙部首与 CJK 兼容表意文字在字体缺少原码位时规范化为对应统一汉字，全角标点保持原样。所有可用字体都缺某字形时跳过并在 `uncoveredChars` 如实列出，绝不写错字。
 6. **Form XObject 与多行/换行**：跨行换行、对齐或自定义字号在原 `BT…ET` 内按原局部行距与旋转矩阵写入；位于 Form XObject 内的文字若被修改，会克隆该次 `Do` 引用的 XObject 流并只替换对应 `/Xobj Do` 算子，同一 XObject 在别处的复用或其它页面完全不受影响。插入图片继续走 `pdf-lib` 嵌入。
-7. **真实 PDF 渲染预览（所见即所得）**：已提交的修改在 Worker 中实时应用后用 **PDFium WASM 重新渲染修改后的 PDF** 作为页面预览（替代原来「背景色矩形盖住原字 + HTML 字体重打」的假预览），上方只叠透明点击热区用于重新选中与拖动插入项。扫描件无文字层的行（`forceCover`）仍在原图上做背景覆盖重写，并在报告中注明。
-8. **报告与回退**：报告区分对象原位重写、新增文字、覆盖回退与失败项；仅当目标区域确实找不到可原位替换的文字对象或本身是扫描位图行（`forceCover`）时才使用背景覆盖，并写明原因。
+7. **真实 PDF 渲染预览（所见即所得）**：已提交的修改在 Worker 中实时应用后用 **PDFium WASM 重新渲染修改后的 PDF** 作为页面预览（无损 PNG 渲染），上方只叠透明点击热区（`background: transparent`，从不画 HTML 色块或假字）。无文字层文档的扫描提示页同样显示首页预览；编辑器按需读取后续页尺寸，避免超大文档打开时逐页初始化。下一次预览计算期间持续保留上一份 PDFium 渲染会话，绝不闪回未修改原稿或切换 HTML 覆盖层；预览失败或存在未写入字符时在预览区与导出报告中明确提示，不再静默吞错。编辑页顶部不再重复渲染工具标题行，仅保留顶栏「工作台 / 编辑文本」单条导航；点选任意文字行后左侧输入框自动聚焦（光标移至末尾），可直接调用中文输入法打字。
+8. **选区局部样式与拖动**：输入框中选中字符后，字体、独立加粗按钮（Ctrl/⌘+B）和文字颜色只作用于该字符区间；未选中时作用于整段。局部样式同时支持替换和新增文字，各片段显式声明并恢复字体，避免中西文字体切换造成乱码；加粗按钮读取当前选区状态，取消时恢复加粗前字体。已修改文字可拖动位置，自定义字体下拉只列字族并用各自的真实字体渲染。
+9. **报告与回退**：报告区分对象原位重写、新增文字、覆盖回退与失败项；仅当目标区域确实找不到可原位替换的文字对象或本身是扫描位图行（`forceCover`）时才使用背景覆盖，并写明原因。
 
-> 字体与质感：默认原位复用原 PDF 字体资源，绝大多数字符字形、字重、字距与原稿一致。唯一无法完全避免差异的是「原嵌入子集不含、且回退字体覆盖的新输入字」：这类字只在其所在词/字簇内用相近字体补全并在报告中说明；若连内置回退字体也缺少某生僻字字形，会明确列出未写入字符。原稿为扫描件时覆盖重写质感取决于原扫描图清晰度。
+> 字体与质感增强：回退时识别等宽（Courier）/衬线（Times）/无衬线（Helvetica）与字重（含 `StemV` 笔画粗细），并对回退词组做平均字宽比例补偿（局部 `Tz` 并恢复）。默认离线使用内置 6 套字体（无需任何系统字体权限）；需要完全同名的特殊原字体时，仍可一键「本机匹配原字体」（Chrome Local Font Access API，按 PostScript 名与字重匹配）或「导入字体」`.ttf`/`.otf`（TTF 同样走自研 `buildTtfSubset` 几 KB 子集嵌入）。
+>
+> 扫描件与隐藏 OCR 层（`Tr 3` 隐形文字）：选中后不再把字写进看不见的隐藏层或盖纯白矩形，而是用**字形模板匹配**（`src/lib/scanFontMatch.ts`）把原行文字分别用内置黑体常规/粗、宋体常规/粗、楷体、仿宋渲染成位图，与扫描图上的真实墨迹做紧包围盒归一化密度余弦相关 + 宽高比/墨量惩罚比对来选出字体家族，再结合笔画粗细测量决定粗/常规字重（实测楷体/仿宋/黑体粗/宋体四种扫描行全部自动选对）。同时从位图测量真实墨迹基线（列墨迹底边直方图众数，抗下伸字母干扰）、帽高字号、墨色、基线倾角和水平字宽，生成「上下干净纸纹插值 + 原纸颗粒噪声回注 + 边缘 alpha 羽化」的背景修复 PNG 底图覆盖旧墨迹，再用 `0 Tr` 写入可见新文字并清除旧隐藏文字，保证画面与文字提取一致。原字体物理上不含且本机/导入字体也无法提供的生僻字仍会在 `uncoveredChars` 如实报告。
 >
 > 边界：这不是 HarfBuzz 级排版引擎。单行/有限换行的替换可以保持后续内容位置不变；长文本跨段落重排、图文环绕、表格内自动撑高等能力不在范围内。遮盖回退不宣称安全级脱敏。
 
@@ -172,9 +175,9 @@ LumosPDF 依赖 PDFium 对象 API + HarfBuzz + 自研排版引擎；本项目在
 
 ### 4.5 字体管线
 
-- 构建期用 `pyftsubset` 从 Ubuntu `fonts-noto-cjk` 提取 SC 字体，覆盖 ASCII、Latin-1、常用标点/符号与 **GB2312 全集（7445 字符）**，关闭 hinting、CFF 去子程序化：Noto Sans SC Regular/Bold 各约 3.2 MB、Noto Serif SC 各约 4.5 MB；`/fonts/*.otf` 按需懒加载，由 SW 缓存。
-- UI 拉丁标题/等宽元信息使用 `@fontsource/newsreader`、`@fontsource/ibm-plex-mono`（仅拉丁子集）；中文 UI 使用系统字体栈并已安装 Noto CJK 便于截图。
-- 内置字体已是按需裁剪的 CFF 子集；pdf-lib 对 CFF 字体做 `subset: true` 二次子集化会产生可提取但零像素渲染的损坏字体，fontkit 的 CFF 子集编码也不可用，因此回退时仅在真正需要它的字符上保留该完整子集（不做二次子集化），绝大多数字符因直接复用原字体而不产生额外字体体积。
+- **随插件内置 6 套 TrueType 字体**（全部 SIL OFL 1.1，离线可用、无需本机字体权限）：Noto Sans SC Regular/Bold（黑体）、Noto Serif SC Regular/Bold（宋体）保留 hinting，LXGW WenKai（楷体·文楷）保留 hinting，Zhuque FangSong（仿宋·朱雀）。字体源来自 npm `@expo-google-fonts/*` 与 `@fontpkg/zhuque-fangsong-technical-preview`，由 `scripts/subset-fonts.py` 用 `fontTools.subset` 生成。四款 Noto 字体覆盖 ASCII、常用符号、CJK 基本区与扩展 A 区；楷体和仿宋覆盖 GB2312。字体按需懒加载并随 SW/扩展包离线缓存，许可全文随 `public/fonts/LICENSE-FONTS.txt` 分发。
+- **运行时自研子集嵌入**：`src/engine/ttfSubset.ts` 对上述内置 TTF 或用户导入/匹配的 TTF 在浏览器 Worker 内即时裁剪出只含本次所需字符的 TTF（通常几 KB），`subset: false` 嵌入，避免 fontkit `TTFSubset` 损坏字形轮廓的问题。
+- UI 拉丁标题/等宽元信息使用 `@fontsource/newsreader`、`@fontsource/ibm-plex-mono`（仅拉丁子集）；中文 UI 使用系统字体栈。
 
 ### 4.6 隐私、离线与安全
 
@@ -198,12 +201,12 @@ LumosPDF 依赖 PDFium 对象 API + HarfBuzz + 自研排版引擎；本项目在
 
 - **中性底色 + 单一强调色**：暖白 `#f4f4f1` / 纯白面板 / 墨色文字，只用一种低饱和松石绿（`#2e6b57`）标记主操作、选中态与进度；深色模式使用对应中性色。去掉了纸张纹理、朱砂红、金色、多色标签与投影堆叠。
 - **中文界面，不掺杂装饰性英文**：去掉 `LOCAL STUDIO`、`WORKBENCH`、`TOOLS`、`SEGMENT`、`FIELDS` 等辅助英文与巨大衬线标题；仅在 PDF/PNG/DOCX/OCR 等必要技术名词处保留英文。字体改用系统中文字体栈，不再加载展示型西文字体。
-- **入口即全部，一屏完成**：首页只保留三项：标题与一句说明、横向文件入口（拖入即给出下一步操作）、四组工具列表（整理 / 转换 / 增强 / 编辑）。15 个工具只在首页出现一次，全部在 1440×900 的一屏内可见，无需滚动；移除了首页的指标带、架构图、「为什么能不上传」长文与页脚。
+- **入口即全部，一屏完成**：选择 PDF 后立即由 PDFium 在页面中央渲染预览，多页文档可展开缩略图并切换页面；首页顶部一行「工作台」标题与简短说明，中间是一整块占满剩余纵向空间的**宽拖拽感应区**（1440×900 下约 1296×443，1280×720 下约 1216×302），下方是带四色主题区分（整理蓝 / 转换紫 / 增强琥珀 / 编辑陶红）的彩色图标卡片与「常用」引导徽标。15 个工具在 1440×900 和 1280×720 一屏内完整可见、无滚动。
 - **工作时不保留常驻侧栏**：工具页没有左侧功能栏，顶栏只保留「返回工作台 / 当前工具」与右侧图标；整套界面没有重复的功能入口。
-- **所有页面锁在一屏内**：桌面端（≥1024px）根容器固定为视口高度，页面本身不产生纵向滚动；编辑文本 / 填写签名 / 整理页面三个工作室固定高度并扩展至接近全宽，PDF 预览按可用宽高自动适配整页可见。编辑文本与填写签名采用「左工具 / 中预览 / 右列表与签章」三栏布局，把宽屏左右留白用于常驻工具：1440×900 与 1280×720 下左侧编辑工具均完整可见；小高度横屏会收起重复说明并压缩间距，不隐藏任何操作。首页与测试页均验证 `scrollHeight === innerHeight`。
+- **所有页面锁在一屏内**：桌面端（≥1024px）根容器固定为视口高度，页面本身不产生纵向滚动。编辑文本页不再渲染顶栏下方的第二行重复标题与描述；三栏为「左工具 332px / 中预览弹性 / 右修改列表 210px」——左栏加宽并整理字号/对齐/颜色/开关排布，`overflow-x: hidden` 与最小宽度约束保证 1280×720 和 1440×900 下左栏**零横向滚动条也零纵向滚动条**，右栏收窄让出空间；底部常驻「输出文件名」栏已移除，预览工具栏右上角提供「保存 PDF」主按钮，一次点击即可在处理完成后自动下载；需要自定义文件名时可使用旁边的「重命名」入口。首页验证 `scrollHeight === innerHeight`。
 - **编辑文本的字体与清晰度贴合**：加载文档时用自研流索引直接解析原字体字典、`ToUnicode` 反向编码与真实填充色、字号，默认在原位置用原字体原位改写；已提交修改由 PDFium 渲染真实结果 PDF 供预览（透明热区供再次点选），不再用采样色块遮盖原字。
 - **精简工具页**：工作室页头在宽屏下使用单行布局，标题居左、说明居右；参数面板只保留核心选项，低频项统一收进「更多选项」；工作室的文本样式、颜色与开关直接呈现，不再折叠隐藏；重复的「本机处理/0 字节上传」说明、页码处重复的文件摘要、锁定提示与空结果说明全部删除；任务卡片去掉多余状态标签与重复下载按钮；工作室导出后自动打开结果抽屉。
-- **克制的标记**：顶栏只保留「本机处理」入口（含离线状态小圆点与 `data-offline-ready`）、搜索、任务、主题切换；「本机处理」面板只保留上传字节、跨域请求、离线状态与默认收起的网络记录，删去大段说明与自证清单。
+- **克制的标记**：顶栏只保留「本机处理」入口（含离线状态小圆点与 `data-offline-ready`）、搜索、任务、主题切换；点击「本机处理」弹出右上角 **276px 宽轻量小卡片**（无全屏变暗遮罩）：只有标题、一句「文件只在本机处理，不会上传。」、一行「上传 0 B · 跨域 0 · 离线可用」和默认收起的「网络记录」，仅在检测到跨域上传异常时自动展开详情。
 - **可访问性与交互**：skip link、原生控件标签关联、对话框/抽屉语义与 Esc 关闭、键盘可操作命令面板与拖拽、`prefers-reduced-motion` 降级、响应式布局。
 
 ---
@@ -265,11 +268,11 @@ mofang-pdf/
 │  ├─ releases/               构建 zip（git 忽略）
 │  └─ dist/                   vite build --mode extension 产物（git 忽略）
 ├─ tests/
-│  ├─ unit/                   39 个 Vitest 用例（引擎纯逻辑）
-│  ├─ e2e/                    29 个 Playwright 用例
+│  ├─ unit/                   78 个 Vitest 用例（引擎纯逻辑）
+│  ├─ e2e/                    41 个 Playwright 用例
 │  └─ fixtures/               生成的 PDF / 图片夹具
 ├─ docs/screenshots/          界面截图（含插件版）
-└─ dist/                      网站版构建产物（含 sw.js；离线缓存 50 个文件）
+└─ dist/                      网站版构建产物（含 sw.js；离线缓存 54 个文件）
 ```
 
 ---
@@ -277,9 +280,9 @@ mofang-pdf/
 ## 8. 测试与验证
 
 ```bash
-pnpm run test            # 39 passed
-pnpm run e2e             # 29 passed（生产构建 + CSP + Service Worker）
-pnpm run build:extension # extension/dist（56 文件 / 32.5 MB）+ 商店 zip（20.9 MB）
+pnpm run test            # 78 passed
+pnpm run e2e             # 41 passed（生产构建 + CSP + Service Worker）
+pnpm run build:extension # extension/dist（60 文件 / 72.1 MB）+ 商店 zip（43.2 MB）
 pnpm run test:extension  # 扩展内 PDF→PNG / OCR / PDF→Word / 编辑文本 全部通过
 ```
 
@@ -305,8 +308,8 @@ pnpm run test:extension  # 扩展内 PDF→PNG / OCR / PDF→Word / 编辑文本
 
 **构建产物参考**（以最终构建为准）
 - 首屏主包约 131 kB gzip，CSS 约 13 kB gzip；各工具按路由懒加载。
-- 离线预缓存 50 个文件 / 约 32.5 MB（其中 CJK 字体 15 MB、Tesseract 3.9 MB、语言包 4.6 MB、PDFium WASM 5.3 MB、PDF.js worker 1.3 MB、转换 Worker 1.9 MB）。
-- 浏览器插件版：56 个文件 / 32.5 MB 解压态，zip 约 20.9 MB；无后台服务器依赖。
+- 离线预缓存 54 个文件 / 约 72.1 MB（含 6 套内置 TTF 字体共约 56 MB，全部随包离线可用）。
+- 浏览器插件版：60 个文件 / 72.1 MB 解压态，zip 约 43.2 MB；无后台服务器依赖。
 
 ---
 
@@ -321,7 +324,7 @@ pnpm run test:extension  # 扩展内 PDF→PNG / OCR / PDF→Word / 编辑文本
 详细清单、上架步骤与手动验证方式见 [`extension/README.md`](extension/README.md)。
 
 **为什么插件版更「离线」**
-- 所有资源（PDFium WASM、字体、Tesseract 内核与语言包）随扩展包内置，安装后无需首次联网下载 32.5 MB。
+- 所有资源（PDFium WASM、6 套内置字体、Tesseract 内核与语言包）随扩展包内置，安装后无需联网下载。
 - 清单**零权限**：无 `tabs`、`host_permissions`、`storage`；点击工具栏图标仅打开扩展内标签页，用户在页面内自行选择文件。
 - MV3 CSP 限制：`worker-src` 不允许 `blob:`（Chrome 报 *Insecure CSP value*），因此扩展版 CSP 为 `worker-src 'self'`，其余方向仍由 `default-src 'self'` / `connect-src 'self'` 约束；已实测所有 Worker 使用随包 URL 正常创建。
 - 发布产物：`extension/dist/`（加载已解压的扩展程序）与 `extension/releases/mofang-pdf-extension-v1.0.0.zip`。
@@ -330,14 +333,14 @@ pnpm run test:extension  # 扩展内 PDF→PNG / OCR / PDF→Word / 编辑文本
 ## 10. 已知局限与诚实边界
 
 - **DOCX / XLSX 为启发式重建**：合并单元格、多级表头、复杂公式、扫描件、多栏图中的文字不能保证完美；UI 与报告会明确标注风险，XLSX 提供识别前预览。复杂文档导出后请人工核对。
-- **文本编辑**：对象级移除覆盖常见内容流（未处理 Form XObject 内文字、内联图片页面会回退）；不支持真正的跨段落重排；完整 TrueType/OpenType 与标准 14 字体可直接复用，stripped subset、不支持的格式或缺字场景使用内置 Noto 黑/宋体近似匹配；`'`/`"` 算子与 TJ 已解析，但复杂 Type3/CID 字体可能触发回退。「遮盖」不是安全级脱敏。
+- **文本编辑**：支持原位最小差异改写普通页面流与 Form XObject（隔离共享 XObject 的多处放置）；不支持跨段落自动推挤重排。原嵌入子集缺字时可匹配本机已安装字体或导入 `.ttf`/`.otf` 获得完全一致的完整字形（本地或内置 `.ttf` 均由自研子集器几 KB 嵌入；CFF `.otf` 本地字体按完整文件嵌入，体积会增加）。复杂 Type3/CID 自定义编码或严重错乱的字体字典仍可能回退。「纸纹修复覆盖」是视觉编辑，不是安全级不可逆脱敏。
 - **加密 PDF**：PDF→Word 支持输入密码；其余基于 pdf-lib 的工具无法修改加密文档，会给出明确提示。
 - **OCR**：识别质量取决于扫描清晰度与分辨率；中文标题等易有误差（测试夹具中数字与金额稳定识别）；默认 200 DPI，可调 120–400。
 - **压缩**：智能模式跳过带透明蒙版、CMYK、非 8-bit 等图片；极限模式会丢失文字层。
-- **离线缓存**：首次访问后需要后台下载约 33 MB；移动端首次加载流量较大。
+- **离线缓存**：首次访问后需要后台下载约 72 MB；移动端首次加载流量较大。
 - **浏览器兼容**：依赖 OffscreenCanvas、模块 Worker、CompressionStream（deflate-raw）、WebCrypto；仅在 Chromium 161 上完成自动化验证，未对 Safari / Firefox 真机逐项验证；插件版在 Linux Chromium（xvfb）中验证，尚未实际提交 Chrome Web Store / Edge 审核。
 - **无障碍**：已补齐标签关联、skip link、对话框语义与键盘可达，但未使用真实屏幕阅读器逐流程走查。
-- **字体子集**：PDF 内嵌 CJK 字体覆盖 GB2312 + 常用符号；极少数生僻字可能缺字，可重新运行 `scripts/subset-fonts.py` 扩大字符集（体积随之增大）。
+- **字体子集**：四款内置 Noto 字体覆盖 CJK 基本区与扩展 A 区，楷体/仿宋覆盖 GB2312；扩展 B 及以后的生僻字、emoji 等仍可能缺字。出现提示时可使用「本机匹配原字体」或「导入字体」，提示会同时列出 Unicode 码位。
 - **无账号/云盘/支付**：与 LumosPDF 的 SaaS 外壳不同，本项目定位为本地优先工具；商业化为静态分发或 PWA 安装。
 
 ---
@@ -358,6 +361,6 @@ pnpm run test:extension  # 扩展内 PDF→PNG / OCR / PDF→Word / 编辑文本
 | `lucide-react` | ISC | 图标 |
 | `React` / `React Router` | MIT | UI |
 | `Vite` / `Tailwind CSS` / `Vitest` / `Playwright` | MIT / Apache-2.0 | 构建与测试 |
-| Noto Sans/Serif CJK | OFL-1.1 | 内置字体子集 |
+| Noto Sans/Serif SC、LXGW WenKai、Zhuque FangSong | OFL-1.1 | 随插件内置的 6 套字体子集（详见 `public/fonts/LICENSE-FONTS.txt`） |
 
 构建产物中已包含 PDFium、Tesseract 等第三方代码，分发时请遵循各自许可与 NOTICE 要求（见 `node_modules/@hyzyla/pdfium/THIRD_PARTY_NOTICES.md`、`node_modules/tesseract.js/LICENSE.md` 等）。

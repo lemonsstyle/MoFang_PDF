@@ -2,7 +2,7 @@ import { expect, test } from "@playwright/test";
 import { readFileSync, statSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { PDFDocument, PDFName, PDFRawStream } from "pdf-lib";
-import { downloadFirstJob, openTool, uploadFiles, waitForFirstJobDone } from "./utils";
+import { downloadFirstJob, exportTextEdit, openTool, uploadFiles, waitForFirstJobDone } from "./utils";
 
 test.describe("交互工作室", () => {
   test("整理页面：旋转、复制、拖拽重排并导出", async ({ page }) => {
@@ -105,11 +105,12 @@ test.describe("交互工作室", () => {
     }));
     expect(panelSize.scroll).toBe(panelSize.client);
     expect(panelSize.pageScroll).toBe(panelSize.pageClient);
-    await page.getByRole("button", { name: /生成修改后的 PDF（2 项）/ }).click();
+    await exportTextEdit(page);
     const article = await waitForFirstJobDone(page);
-    await expect(article).toContainText("已应用 2 项文字修改");
-    await expect(article).toContainText("对象级重写");
-    await expect(article).toContainText("移除原子算子");
+    await expect(article).toContainText("已完成 2 项修改");
+    await expect(article).not.toContainText("对象级重写");
+    await expect(article).not.toContainText("移除原子算子");
+    await expect(page.getByText("输入文件只保留在当前页面内存中，不会写入磁盘；输出结果保存在本机浏览器存储中。")).toHaveCount(0);
     const { filePath, suggestedName } = await downloadFirstJob(page, "single");
     expect(suggestedName).toBe("text-edit-已编辑.pdf");
     const bytes = new Uint8Array(readFileSync(filePath));
@@ -160,9 +161,9 @@ test.describe("交互工作室", () => {
     expect(viewport.scrollHeight).toBe(viewport.height);
     expect(viewport.scrollWidth).toBe(viewport.width);
 
-    await page.getByRole("button", { name: /生成修改后的 PDF（1 项）/ }).click();
+    await exportTextEdit(page);
     const article = await waitForFirstJobDone(page);
-    await expect(article).toContainText("1 项新增文字");
+    await expect(article).toContainText("已完成 1 项修改");
     const { filePath } = await downloadFirstJob(page, "single");
     const { pdfText } = await import("../unit/helpers");
     const text = (await pdfText(new Uint8Array(readFileSync(filePath))))[0];
@@ -203,9 +204,9 @@ test.describe("交互工作室", () => {
     if (!resized) throw new Error("resized image not visible");
     expect(resized.width).toBeGreaterThan(moved.width + 20);
 
-    await page.getByRole("button", { name: /生成修改后的 PDF（1 项）/ }).click();
+    await exportTextEdit(page);
     const article = await waitForFirstJobDone(page);
-    await expect(article).toContainText("1 项图片");
+    await expect(article).toContainText("已完成 1 项修改");
     const { filePath } = await downloadFirstJob(page, "single");
     const bytes = new Uint8Array(readFileSync(filePath));
     const doc = await PDFDocument.load(bytes);
@@ -222,6 +223,9 @@ test.describe("交互工作室", () => {
   test("扫描件：当前编辑页直接 OCR，修改识别文字后导出 PDF", async ({ page }) => {
     await openTool(page, "edit-text");
     await uploadFiles(page, ["scanned-en.pdf"]);
+    const scanPreview = page.getByRole("img", { name: "scanned-en.pdf 首页预览" });
+    await expect(scanPreview).toBeVisible({ timeout: 30_000 });
+    await expect.poll(() => scanPreview.evaluate((img: HTMLImageElement) => img.naturalWidth)).toBeGreaterThan(0);
     await page.getByRole("button", { name: "OCR 识别并编辑", exact: true }).click();
     const recognized = page.locator('button[title*="INVOICE"]');
     await expect(recognized).toBeVisible({ timeout: 140_000 });
@@ -229,9 +233,9 @@ test.describe("交互工作室", () => {
     const textarea = page.locator("textarea");
     await textarea.fill("INVOICE — UPDATED");
     await page.getByRole("button", { name: /完成/ }).click();
-    await page.getByRole("button", { name: /生成修改后的 PDF（1 项）/ }).click();
+    await exportTextEdit(page);
     const article = await waitForFirstJobDone(page, 140_000);
-    await expect(article).toContainText("已在原 PDF 上重写 1 行扫描文字");
+    await expect(article).toContainText("已完成 1 项修改");
     const { filePath, suggestedName } = await downloadFirstJob(page, "single");
     expect(suggestedName).toBe("scanned-en-已编辑.pdf");
     const { pdfText } = await import("../unit/helpers");
@@ -250,9 +254,9 @@ test.describe("交互工作室", () => {
     await recognized.click();
     await page.locator("textarea").fill("发票号码：20261231");
     await page.getByRole("button", { name: /完成/ }).click();
-    await page.getByRole("button", { name: /生成修改后的 PDF（1 项）/ }).click();
+    await exportTextEdit(page);
     const article = await waitForFirstJobDone(page, 140_000);
-    await expect(article).toContainText("扫描文字重写");
+    await expect(article).toContainText("已完成 1 项修改");
     const { filePath, suggestedName } = await downloadFirstJob(page, "single");
     expect(suggestedName).toBe("scanned-zh-已编辑.pdf");
     const { pdfText } = await import("../unit/helpers");

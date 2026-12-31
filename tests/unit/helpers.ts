@@ -26,7 +26,7 @@ export async function makeTextPdf(
   return doc.save();
 }
 
-export function loadCjkFont(name = "NotoSansSC-Regular.otf"): Uint8Array {
+export function loadCjkFont(name = "NotoSansSC-Regular.ttf"): Uint8Array {
   const buf = readFileSync(new URL(`../../public/fonts/${name}`, import.meta.url));
   return new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength).slice();
 }

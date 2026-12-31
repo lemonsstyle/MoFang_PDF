@@ -19,6 +19,7 @@ import {
 } from "../../src/engine/pageGeometry";
 import { compressLossless } from "../../src/engine/compress";
 import { makeTextPdf, pdfText, loadCjkFont, getPdfium } from "./helpers";
+import { formatUnicodeChars } from "../../src/lib/format";
 
 const font = loadCjkFont();
 
@@ -78,6 +79,10 @@ describe("OCR layout editing", () => {
 });
 
 describe("content stream text editing", () => {
+  it("formats uncovered invisible and astral characters with unambiguous Unicode code points", () => {
+    expect(formatUnicodeChars(["\u200d", "\u200d", "𠮷"])).toBe("不可见字符（U+200D）、𠮷（U+20BB7）");
+  });
+
   it("removes the original text operator and writes new text", async () => {
     const { bytes } = await makeEditFixture();
     const result = await applyTextEdits(bytes, [makeEdit({})], { sans: font });
@@ -148,6 +153,19 @@ describe("content stream text editing", () => {
     );
     expect(cjk.results[0].fontName).not.toBe(StandardFonts.Helvetica);
     expect((await pdfText(cjk.bytes))[0]).toContain("新编号 9");
+  });
+
+  it("tries another available bundled font when the preferred family lacks a glyph", async () => {
+    const { bytes } = await makeEditFixture();
+    const result = await applyTextEdits(
+      bytes,
+      [makeEdit({ newText: "编号①", fontKey: "fangsong" })],
+      { fangsong: loadCjkFont("ZhuqueFangSong-Regular.ttf"), sans: font },
+    );
+    expect(result.results[0].mode).toBe("object");
+    expect(result.results[0].fontName).toContain("NotoSans");
+    expect(result.results[0].uncoveredChars).toBeUndefined();
+    expect((await pdfText(result.bytes))[0]).toContain("编号①");
   });
 
   it("inserts new text without removing underlying or neighboring content", async () => {
@@ -440,7 +458,7 @@ describe("original font detection", () => {
     const bold = await doc.embedFont(StandardFonts.HelveticaBold);
     const italic = await doc.embedFont(StandardFonts.TimesRomanItalic);
     doc.registerFontkit(fontkit);
-    const cjkBold = await doc.embedFont(loadCjkFont("NotoSansSC-Bold.otf"), { subset: true });
+    const cjkBold = await doc.embedFont(loadCjkFont("NotoSansSC-Bold.ttf"), { subset: true });
     const page = doc.addPage([400, 320]);
     page.drawText("Bold Line", { x: 40, y: 240, size: 20, font: bold });
     page.drawText("Italic Line", { x: 40, y: 180, size: 20, font: italic });

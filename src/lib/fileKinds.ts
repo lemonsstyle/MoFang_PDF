@@ -53,10 +53,10 @@ export function quickToolsFor(files: File[]): string[] {
   const pdfs = files.filter(isPdfFile).length;
   const images = files.filter(isImageFile).length;
   if (pdfs > 0 && images === 0) {
-    if (pdfs === 1) return ["pdf-to-images", "pdf-to-docx", "compress", "organize", "edit-text"];
-    return ["merge", "pdf-to-images", "compress"];
+    if (pdfs === 1) return ["edit-text", "fill-sign", "pdf-to-docx", "pdf-to-images", "organize", "compress"];
+    return ["edit-text", "merge", "pdf-to-images", "compress"];
   }
   if (images > 0 && pdfs === 0) return ["images-to-pdf"];
-  if (pdfs > 1) return ["merge", "pdf-to-docx"];
-  return ["pdf-to-images", "images-to-pdf"];
+  if (pdfs > 1) return ["edit-text", "merge", "pdf-to-docx"];
+  return ["edit-text", "pdf-to-images", "images-to-pdf"];
 }

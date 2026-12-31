@@ -1,4 +1,4 @@
-import type { PageTextData, PageTextItem } from "../lib/types";
+import type { PageTextData, PageTextItem, TextRunStyleInfo, TextStyleInfo } from "../lib/types";
 
 export interface TextLineSegment {
   page: number;
@@ -148,6 +148,77 @@ export function buildLineSegments(page: PageTextData): TextLineSegment[] {
     flush();
   }
   return segments;
+}
+
+function runStyleChanged(a: TextRunStyleInfo, b: TextRunStyleInfo): boolean {
+  if (a.baseFont !== b.baseFont || a.embeddedFontId !== b.embeddedFontId || a.standardFont !== b.standardFont) return true;
+  if (a.bold !== b.bold || a.italic !== b.italic) return true;
+  if (Math.abs((a.fontSize ?? 0) - (b.fontSize ?? 0)) > 0.15) return true;
+  if (Math.abs((a.angle ?? 0) - (b.angle ?? 0)) > 1) return true;
+  if (!a.color || !b.color) return a.color !== b.color;
+  return Math.abs(a.color.r - b.color.r) > 0.015 || Math.abs(a.color.g - b.color.g) > 0.015 || Math.abs(a.color.b - b.color.b) > 0.015;
+}
+
+function joinRunText(runs: TextRunStyleInfo[]): string {
+  let out = "";
+  let prev: TextRunStyleInfo | null = null;
+  for (const run of runs) {
+    if (prev) {
+      const gap = run.bounds.x0 - prev.bounds.x1;
+      const lastChar = out.trimEnd().slice(-1);
+      const firstChar = run.text.trimStart()[0];
+      const needSpace = gap > Math.max(0.18 * Math.min(run.fontSize ?? 12, prev.fontSize ?? 12), 0.8) &&
+        isWordChar(lastChar) && isWordChar(firstChar) && !isCjk(lastChar) && !isCjk(firstChar);
+      if (needSpace && !out.endsWith(" ") && !run.text.startsWith(" ")) out += " ";
+    }
+    out += run.text;
+    prev = run;
+  }
+  return out.replace(/ +/g, " ").trim();
+}
+
+export function splitSegmentByRunStyles(
+  segment: TextLineSegment,
+  runs: TextRunStyleInfo[],
+): { segment: TextLineSegment; style: TextStyleInfo | null }[] {
+  if (runs.length === 0) return [{ segment, style: null }];
+  const vertical = runs.length > 1 && runs.every((run) => Math.abs(Math.sin((run.angle ?? 0) * Math.PI / 180)) > 0.7);
+  const sorted = [...runs].sort((a, b) => vertical ? a.baseline.y - b.baseline.y : a.baseline.x - b.baseline.x);
+  const groups: TextRunStyleInfo[][] = [];
+  for (const run of sorted) {
+    const group = groups[groups.length - 1];
+    if (!group || runStyleChanged(group[group.length - 1], run)) groups.push([run]);
+    else group.push(run);
+  }
+  return groups.map((group) => {
+    const style: TextStyleInfo = { ...group[0], runIds: group.map((run) => run.id) };
+    if (groups.length === 1) return { segment, style };
+    const x0 = Math.min(...group.map((run) => run.bounds.x0));
+    const x1 = Math.max(...group.map((run) => run.bounds.x1));
+    const yTop = Math.min(...group.map((run) => run.bounds.y0));
+    const yBottom = Math.max(...group.map((run) => run.bounds.y1));
+    const items = segment.items.filter((item) => {
+      const center = item.x + item.width / 2;
+      return center >= x0 - 0.5 && center <= x1 + 0.5;
+    });
+    return {
+      segment: {
+        ...segment,
+        text: joinRunText(group),
+        x0,
+        x1,
+        yTop,
+        yBottom,
+        baseline: group[0].baseline.y,
+        fontSize: group[0].fontSize ?? segment.fontSize,
+        fontName: group[0].baseFont,
+        bold: group[0].bold,
+        italic: group[0].italic,
+        items: items.length > 0 ? items : segment.items,
+      },
+      style,
+    };
+  });
 }
 
 interface ColumnSplit {

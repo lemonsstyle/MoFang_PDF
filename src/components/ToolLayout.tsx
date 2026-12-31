@@ -9,22 +9,28 @@ export function ToolLayout({
   panel,
   children,
   wide = false,
+  hideHeader = false,
 }: {
   tool: ToolDef;
   panel?: ReactNode;
   children: ReactNode;
   wide?: boolean;
+  hideHeader?: boolean;
 }) {
   const Icon = tool.icon;
   return (
     <div className="animate-fade-in flex flex-col lg:h-full lg:min-h-0">
-      <PageHeader
-        className={cn("studio-header shrink-0", wide ? "mb-2" : "mb-4")}
-        title={tool.name}
-        description={tool.description}
-        icon={<Icon className="h-4 w-4" />}
-        compact={wide}
-      />
+      {hideHeader ? (
+        <h1 className="sr-only">{tool.name}</h1>
+      ) : (
+        <PageHeader
+          className={cn("studio-header shrink-0", wide ? "mb-2" : "mb-4")}
+          title={tool.name}
+          description={tool.description}
+          icon={<Icon className="h-4 w-4" />}
+          compact={wide}
+        />
+      )}
       {wide ? (
         <div className="flex min-h-0 w-full flex-1 flex-col">{children}</div>
       ) : (

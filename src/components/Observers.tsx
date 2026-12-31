@@ -75,9 +75,6 @@ export function JobsDrawer() {
             </div>
           )}
         </div>
-        <div className="border-t border-line bg-panel px-5 py-3 text-[0.68rem] text-muted">
-          输入文件只保留在当前页面内存中，不会写入磁盘；输出结果保存在本机浏览器存储中。
-        </div>
       </aside>
     </div>
   );
@@ -103,107 +100,67 @@ export function PrivacyDrawer() {
 
   return (
     <div className="fixed inset-0 z-50">
-      <div className="absolute inset-0 bg-[var(--c-overlay)] backdrop-blur-sm animate-fade-in" onClick={() => setOpen(false)} />
-      <aside
-        className="drawer-right absolute inset-y-0 right-0 flex w-full max-w-[420px] flex-col border-l border-line bg-paper shadow-2xl"
+      <div className="absolute inset-0" onClick={() => setOpen(false)} />
+      <div
+        className="animate-scale-in absolute right-3 top-14 w-[276px] rounded-xl border border-line bg-panel p-3.5 shadow-[0_18px_48px_-16px_rgba(0,0,0,0.3)]"
         role="dialog"
         aria-modal="true"
         aria-label="本机处理"
       >
-        <div className="flex items-center gap-3 border-b border-line bg-panel px-5 py-4">
-          <span className={cn("flex h-8 w-8 items-center justify-center rounded-lg border", clean ? "border-jade/30 bg-jadesoft text-jade" : "border-danger/30 bg-dangersoft text-danger")}>
-            <ShieldCheck className="h-4 w-4" />
+        <div className="flex items-center gap-2">
+          <span className={cn("flex h-6 w-6 items-center justify-center rounded-md", clean ? "bg-jadesoft text-jade" : "bg-dangersoft text-danger")}>
+            <ShieldCheck className="h-3.5 w-3.5" />
           </span>
-          <div className="flex-1">
-            <h2 className="font-display text-xl leading-none text-ink">本机处理</h2>
-            <p className="mt-1.5 text-[0.7rem] text-muted">文件只在本机处理，不会上传。</p>
-          </div>
-          <button type="button" className="btn btn-icon btn-sm btn-ghost" onClick={() => setOpen(false)} aria-label="关闭隐私面板">
-            <X className="h-4 w-4" />
+          <h2 className="text-[0.88rem] font-semibold text-ink">本机处理</h2>
+          <span className={cn("ml-auto h-1.5 w-1.5 rounded-full", offline.ready ? "bg-accent" : "bg-gold")} title={offlineText} />
+          <button type="button" className="btn btn-icon btn-sm btn-ghost -mr-1" onClick={() => setOpen(false)} aria-label="关闭隐私面板">
+            <X className="h-3.5 w-3.5" />
           </button>
         </div>
+        <p className="mt-2 text-[0.76rem] text-muted">文件只在本机处理，不会上传。</p>
 
-        <div className="min-h-0 flex-1 space-y-3 overflow-y-auto p-4">
-          <div className="grid grid-cols-2 gap-2.5">
-            <div className="rounded-xl border border-line bg-panel p-3.5">
-              <div className="text-[0.68rem] text-muted">上传字节</div>
-              <div
-                data-testid="uploaded-bytes"
-                className={cn("mt-1 font-mono text-[1.35rem] tabular-nums", privacy.uploadedBytes === 0 ? "text-accent" : "text-danger")}
-              >
-                {privacy.uploadedBytes === 0 ? "0 B" : `${privacy.uploadedBytes} B`}
-              </div>
-            </div>
-            <div className="rounded-xl border border-line bg-panel p-3.5">
-              <div className="text-[0.68rem] text-muted">跨域请求</div>
-              <div
-                data-testid="external-requests"
-                className={cn("mt-1 font-mono text-[1.35rem] tabular-nums", privacy.externalRequests === 0 ? "text-accent" : "text-danger")}
-              >
-                {privacy.externalRequests}
-              </div>
-            </div>
-          </div>
-
-          <div className="rounded-xl border border-line bg-panel px-3.5 py-2.5 text-[0.72rem] text-muted">
-            <div className="flex items-center gap-2">
-              <span className={cn("h-1.5 w-1.5 shrink-0 rounded-full", offline.ready ? "bg-accent" : "bg-gold")} />
-              <span>{offlineText}</span>
-            </div>
-            <div className="mt-1 pl-3.5 font-mono text-[0.62rem] text-faint">
-              本机资源 {privacy.localRequests} · 写入 {privacy.nonGetRequests}
-            </div>
-          </div>
-
-          <details
-            className="group overflow-hidden rounded-xl border border-line bg-panel"
-            open={!clean}
-          >
-            <summary className="flex cursor-pointer list-none select-none items-center justify-between gap-2 px-3.5 py-3 text-[0.78rem] font-medium text-ink2 hover:text-ink [&::-webkit-details-marker]:hidden">
-              <span className="flex items-center gap-2">
-                <History className="h-3.5 w-3.5 text-muted" />
-                网络记录
-                <span className="font-mono text-[0.64rem] font-normal text-faint">{privacy.records.length}</span>
-              </span>
-              <ChevronDown className="h-3.5 w-3.5 shrink-0 text-muted transition-transform group-open:rotate-180" />
-            </summary>
-            <div className="max-h-[360px] overflow-y-auto border-t border-line bg-paper">
-              {privacy.records.length === 0 ? (
-                <div className="px-3 py-5 text-center text-[0.72rem] text-muted">暂无网络记录。</div>
-              ) : (
-                <ul className="divide-y divide-line/70">
-                  {privacy.records.map((r) => {
-                    const risky = !r.sameOrigin || !["GET", "HEAD", "WS"].includes(r.method) || r.bytesOut > 0;
-                    return (
-                      <li key={r.id} className="flex items-start gap-2.5 px-3 py-2">
-                        <span
-                          className={cn(
-                            "mt-0.5 shrink-0 rounded px-1.5 py-0.5 font-mono text-[0.58rem] uppercase",
-                            risky ? "bg-dangersoft text-danger" : "bg-paper2 text-muted",
-                          )}
-                        >
-                          {r.method}
-                        </span>
-                        <div className="min-w-0 flex-1">
-                          <div className="truncate font-mono text-[0.68rem] text-ink2" title={r.url}>
-                            {r.url.replace(/^https?:\/\/[^/]+/, "") || "/"}
-                          </div>
-                          <div className="mt-0.5 flex flex-wrap items-center gap-x-2 text-[0.62rem] text-faint">
-                            <span>{sourceLabel(r.source)} · {kindLabel(r.kind)}</span>
-                            <span>{r.host}</span>
-                            {r.bytesOut > 0 ? <span className="text-danger">请求体 {r.bytesOut} B</span> : null}
-                            {!r.sameOrigin ? <span className="text-danger">跨域</span> : null}
-                          </div>
-                        </div>
-                      </li>
-                    );
-                  })}
-                </ul>
-              )}
-            </div>
-          </details>
+        <div className="mt-2.5 flex items-center gap-2.5 rounded-lg bg-paper2/80 px-2.5 py-1.5 text-[0.7rem] text-muted">
+          <span>上传 <span data-testid="uploaded-bytes" className={cn("font-mono font-semibold", privacy.uploadedBytes === 0 ? "text-accent" : "text-danger")}>{privacy.uploadedBytes === 0 ? "0 B" : `${privacy.uploadedBytes} B`}</span></span>
+          <span className="text-faint">·</span>
+          <span>跨域 <span data-testid="external-requests" className={cn("font-mono font-semibold", privacy.externalRequests === 0 ? "text-accent" : "text-danger")}>{privacy.externalRequests}</span></span>
+          <span className="ml-auto text-[0.66rem] text-faint">{offline.ready ? "离线可用" : "本机"}</span>
         </div>
-      </aside>
+
+        <details className="group mt-2" open={!clean}>
+          <summary className="flex cursor-pointer list-none select-none items-center justify-between rounded-md px-1.5 py-1 text-[0.7rem] text-muted hover:bg-paper2 hover:text-ink [&::-webkit-details-marker]:hidden">
+            <span><span>网络记录</span> <span className="font-mono text-[0.64rem] text-faint">{privacy.records.length}</span></span>
+            <ChevronDown className="h-3 w-3 text-faint transition-transform group-open:rotate-180" />
+          </summary>
+          <div className="mt-1 max-h-[220px] overflow-y-auto rounded-lg border border-line bg-paper">
+            {privacy.records.length === 0 ? (
+              <div className="px-3 py-4 text-center text-[0.7rem] text-muted">暂无网络记录</div>
+            ) : (
+              <ul className="divide-y divide-line/70">
+                {privacy.records.map((r) => {
+                  const risky = !r.sameOrigin || !["GET", "HEAD", "WS"].includes(r.method) || r.bytesOut > 0;
+                  return (
+                    <li key={r.id} className="flex items-start gap-2 px-2 py-1.5">
+                      <span className={cn("mt-0.5 shrink-0 rounded px-1 py-0.5 font-mono text-[0.56rem] uppercase", risky ? "bg-dangersoft text-danger" : "bg-paper2 text-muted")}>
+                        {r.method}
+                      </span>
+                      <div className="min-w-0 flex-1">
+                        <div className="truncate font-mono text-[0.66rem] text-ink2" title={r.url}>
+                          {r.url.replace(/^https?:\/\/[^/]+/, "") || "/"}
+                        </div>
+                        <div className="mt-0.5 flex flex-wrap items-center gap-x-1.5 text-[0.6rem] text-faint">
+                          <span>{sourceLabel(r.source)}</span>
+                          {r.bytesOut > 0 ? <span className="text-danger">请求体 {r.bytesOut} B</span> : null}
+                          {!r.sameOrigin ? <span className="text-danger">跨域</span> : null}
+                        </div>
+                      </div>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+          </div>
+        </details>
+      </div>
     </div>
   );
 }

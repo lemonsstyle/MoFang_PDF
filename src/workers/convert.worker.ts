@@ -213,7 +213,7 @@ serveWorker({
     const targets = payload.targets;
     const result = await inspectTextRunStyles(u8(payload.bytes), targets);
     void ctx;
-    return { styles: result.styles, runIds: result.runIds };
+    return { styles: result.styles, runIds: result.runIds, runDetails: result.runDetails, embeddedFonts: result.embeddedFonts };
   },
 
   "textEdit.apply": async (payload: {
@@ -221,12 +221,16 @@ serveWorker({
     edits: TextEditSpec[];
     fontKeys?: TextEditFontKey[];
     originalFonts?: Record<string, ArrayBuffer | Uint8Array>;
+    userFonts?: Record<string, ArrayBuffer | Uint8Array>;
     images?: (Omit<ImageEditSpec, "imageBytes"> & { imageBytes: ArrayBuffer | Uint8Array })[];
   }) => {
     const requestedKeys = new Set<TextEditFontKey>(payload.fontKeys || []);
     const explicitFonts = await loadFonts(requestedKeys);
     const originalFonts = Object.fromEntries(
       Object.entries(payload.originalFonts || {}).map(([id, bytes]) => [id, u8(bytes)]),
+    );
+    const userFonts = Object.fromEntries(
+      Object.entries(payload.userFonts || {}).map(([id, bytes]) => [id, u8(bytes)]),
     );
     const images = (payload.images || []).map((image) => ({ ...image, imageBytes: u8(image.imageBytes) }));
     return await applyTextEdits(
@@ -235,7 +239,7 @@ serveWorker({
       explicitFonts,
       originalFonts,
       images,
-      { loadFontBytes: (key) => loadFont(key) },
+      { loadFontBytes: (key) => loadFont(key), userFonts },
     );
   },
 
